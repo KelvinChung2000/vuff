@@ -74,18 +74,23 @@ pub(crate) fn format_token_range(
     > = inst_port_lists.iter().map(|l| (l.paren_open, l)).collect();
     let wrap_open = m.wrap_open.as_slice();
     let wrap_close = m.wrap_close.as_slice();
-    // Per-chain anchor column for multi-line ternary `?` alignment.
-    // `ternary_q_anchor` holds the column where the chain's leftmost
-    // `?` landed; `ternary_start_col` holds the column where the
-    // chain's leftmost token landed. Populated lazily as the CST
-    // emission reaches each landmark.
-    let mut ternary_q_anchor: std::collections::HashMap<usize, u32> =
-        std::collections::HashMap::new();
+    // Per-chain anchor column for multi-line ternary continuation
+    // alignment. The chain start column is captured when we hit the
+    // chain's first `?` and equals the column right after the most
+    // recent assignment operator on the same source line (`=`, `<=`,
+    // …). Continuation lines after each chain `:` pad to this column.
     let mut ternary_start_col: std::collections::HashMap<usize, u32> =
         std::collections::HashMap::new();
     // Maps chain_id of a chain `:` we just emitted; the next token
     // pads to that chain's start column.
     let mut pending_chain_continuation: Option<usize> = None;
+    // Column right after the most recent same-line `=` / `<=` / op-equals
+    // we emitted at top level (bracket_depth == 0). Cleared on `;` and
+    // when an assignment-operator gap contains a newline.
+    let mut last_assign_anchor_col: Option<u32> = None;
+    // Flag set in the iteration that emitted an assignment operator;
+    // the next iteration captures `f.col` after the inter-token gap.
+    let mut assign_just_seen = false;
 
     let first_global_idx = range.start;
     let mut cursor: usize = leading_from;
@@ -312,21 +317,32 @@ pub(crate) fn format_token_range(
             }
         }
 
+        // Post-`=` anchor capture: if the previous token was an
+        // assignment operator and the gap to this token had no newline,
+        // this token's emit column is the RHS-start column. Stash it
+        // for the next chain's first `?` to use as its anchor.
+        if assign_just_seen {
+            last_assign_anchor_col = if between.contains('\n') {
+                None
+            } else {
+                Some(f.col)
+            };
+            assign_just_seen = false;
+        }
+
         // Multi-line ternary chain alignment.
         //
-        // (1) Record the column where the chain begins (first token of
-        //     the chain root CE). Continuations align to this column.
+        // (1) When this token is the chain's leftmost `?`, snapshot the
+        //     post-`=` anchor (if any) as the chain's start column.
         // (2) When a chain `:` was just emitted and the next token
         //     starts a new line, pad up to the chain's start column.
-        // (3) When this token is a `?` in a multi-line chain, pad up
-        //     to the chain's `?` anchor column.
-        if let Some(&chain_id) = ctx.masks.ternary_chains.first_tok.get(&global_i) {
-            // Snapshot the chain start column AND seed the chain's `?`
-            // anchor as `start + max_cond_width + 1` (the `+1` covers
-            // the space the binary-op spacing rule emits before `?`).
-            ternary_start_col.insert(chain_id, f.col);
-            if let Some(&max_w) = ctx.masks.ternary_chains.max_cond_width.get(&chain_id) {
-                ternary_q_anchor.insert(chain_id, f.col + max_w + 1);
+        if t.text == "?" {
+            if let Some(&(chain_id, pos)) = ctx.masks.ternary_chains.by_q_tok.get(&global_i) {
+                if pos == 0 {
+                    if let Some(c) = last_assign_anchor_col {
+                        ternary_start_col.insert(chain_id, c);
+                    }
+                }
             }
         }
         if let Some(chain_id) = pending_chain_continuation.take() {
@@ -334,16 +350,6 @@ pub(crate) fn format_token_range(
                 if start > f.col {
                     let pad = (start - f.col) as usize;
                     f.push_text(" ".repeat(pad));
-                }
-            }
-        }
-        if t.text == "?" {
-            if let Some(&(chain_id, _pos)) = ctx.masks.ternary_chains.by_q_tok.get(&global_i) {
-                if let Some(&anchor) = ternary_q_anchor.get(&chain_id) {
-                    if anchor > f.col {
-                        let pad = (anchor - f.col) as usize;
-                        f.push_text(" ".repeat(pad));
-                    }
                 }
             }
         }
@@ -371,6 +377,35 @@ pub(crate) fn format_token_range(
             if let Some(&chain_id) = ctx.masks.ternary_chains.by_colon_tok.get(&global_i) {
                 pending_chain_continuation = Some(chain_id);
             }
+        }
+
+        // Track top-level assignment operators so a multi-line ternary
+        // chain on their RHS can anchor its continuation lines to the
+        // column right after `= ` / `<= ` / etc.
+        if bracket_depth == 0
+            && matches!(
+                t.text,
+                "="
+                    | "<="
+                    | "+="
+                    | "-="
+                    | "*="
+                    | "/="
+                    | "%="
+                    | "&="
+                    | "|="
+                    | "^="
+                    | "<<="
+                    | ">>="
+                    | "<<<="
+                    | ">>>="
+            )
+        {
+            assign_just_seen = true;
+        }
+        if t.text == ";" {
+            last_assign_anchor_col = None;
+            assign_just_seen = false;
         }
 
         // Increment token_depth on openers — except when this opener is the

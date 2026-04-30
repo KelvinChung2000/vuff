@@ -5,7 +5,7 @@ module m;
 endmodule
 // expected -----
 module m;
-  assign x = a         ? 1 :
+  assign x = a ? 1 :
              long_cond ? 2 :
              3;
 endmodule

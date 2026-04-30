@@ -1778,6 +1778,7 @@ version = "0.0.1"
 name = "vuff_linter"
 version = "0.0.1"
 dependencies = [
+ "sv-parser",
  "svlint",
  "tempfile",
  "thiserror 1.0.69",

@@ -5,10 +5,12 @@
 //! `vuff.toml` and translating the shared `[option]` fields into the names
 //! expected by `svlint`.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub use svlint::*;
+use sv_parser::{NodeEvent, RefNode, SyntaxTree};
 
 pub const CONFIG_FILE_NAME: &str = vuff_config::CONFIG_FILE_NAME;
 
@@ -79,6 +81,94 @@ pub fn load_config(
         config: config_from_vuff_toml("")?,
         source: vuff_config::ConfigSource::Defaults,
     })
+}
+
+/// Byte offsets at which a multi-line ternary chain `:` is followed by
+/// a newline in `src`. The line that begins right after each such
+/// newline is a chain continuation: its leading indent is anchored to
+/// the column right after the chain's `=` / `<=` (a non-grid column),
+/// so `style_indent` should not flag it.
+#[must_use]
+pub fn ternary_continuation_line_starts(src: &str, tree: &SyntaxTree) -> HashSet<usize> {
+    struct Chain {
+        colons: Vec<usize>,
+        multiline: bool,
+    }
+    let mut chains: Vec<Chain> = Vec::new();
+    let mut depth: u32 = 0;
+    let mut root_chain_idx: Option<usize> = None;
+
+    for ev in tree.into_iter().event() {
+        match ev {
+            NodeEvent::Enter(RefNode::ConditionalExpression(ce)) => {
+                let colon_offset = ce.nodes.4.nodes.0.offset;
+                let trailing = src.get(colon_offset + 1..).unwrap_or("");
+                let has_newline = trailing
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .any(|c| c == '\n');
+
+                let idx = if let Some(idx) = root_chain_idx {
+                    chains[idx].colons.push(colon_offset);
+                    if has_newline {
+                        chains[idx].multiline = true;
+                    }
+                    idx
+                } else {
+                    chains.push(Chain {
+                        colons: vec![colon_offset],
+                        multiline: has_newline,
+                    });
+                    let idx = chains.len() - 1;
+                    root_chain_idx = Some(idx);
+                    idx
+                };
+                let _ = idx;
+                depth += 1;
+            }
+            NodeEvent::Leave(RefNode::ConditionalExpression(_)) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    root_chain_idx = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut starts: HashSet<usize> = HashSet::new();
+    for chain in chains {
+        if !chain.multiline {
+            continue;
+        }
+        for colon in chain.colons {
+            // First newline after `:`; the byte right after it is the
+            // continuation line's start.
+            if let Some(rel_nl) = src.get(colon..).and_then(|s| s.find('\n')) {
+                starts.insert(colon + rel_nl + 1);
+            }
+        }
+    }
+    starts
+}
+
+/// Whether the `style_indent` failure at byte offset `pos` lands on a
+/// ternary continuation line. svlint's `style_indent` rule reports the
+/// start of the matched `\n[ ]*` region, so the offending indent lives
+/// just after the run of newline bytes — skip past them, then check
+/// against the precomputed chain-continuation line starts.
+#[must_use]
+pub fn is_ternary_continuation_indent(
+    src: &str,
+    chain_continuation_starts: &HashSet<usize>,
+    pos: usize,
+) -> bool {
+    let bytes = src.as_bytes();
+    let mut p = pos.min(bytes.len());
+    while p < bytes.len() && matches!(bytes[p], b'\n' | b'\r') {
+        p += 1;
+    }
+    chain_continuation_starts.contains(&p)
 }
 
 pub fn config_from_vuff_toml(src: &str) -> Result<svlint::config::Config, LinterConfigError> {

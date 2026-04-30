@@ -166,8 +166,19 @@ fn lint_file(linter: &mut Linter, path: &Path) -> Result<bool> {
     let include_paths: Vec<PathBuf> = Vec::new();
     match parse_sv_str(&src, path, &defines, &include_paths, false, false) {
         Ok((syntax_tree, _new_defines)) => {
+            let chain_lines =
+                vuff_linter::ternary_continuation_line_starts(&src, &syntax_tree);
             for event in syntax_tree.into_iter().event() {
                 for failure in linter.syntaxrules_check(&syntax_tree, &event) {
+                    if failure.name == "style_indent"
+                        && vuff_linter::is_ternary_continuation_indent(
+                            &src,
+                            &chain_lines,
+                            failure.beg,
+                        )
+                    {
+                        continue;
+                    }
                     print_lint_failure(&failure, &src);
                     failed = true;
                 }
