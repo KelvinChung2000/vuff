@@ -137,7 +137,7 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | A.8.4 empty queue | `EmptyQueue` | done | (pass-through tokens) | 141 |
 | A.8.5 expression left-side | `VariableLvalue`, `NetLvalue` | done | (pass-through tokens) | 110 |
 | A.8.6 operators | `UnaryOperator`, `BinaryOperator`, `IncOrDecOperator` | done | `tokens/spacing.rs`, `expr/prefix_operator.rs` | 01, 137, 138, 139, 165, 176 |
-| A.8.7 numbers | `IntegralNumber`, `RealNumber`, `DecimalNumber` | done | (pass-through tokens) | 01 |
+| A.8.7 numbers | `IntegralNumber`, `RealNumber`, `DecimalNumber` | done | `expr/prefix_operator.rs` | 01, 178 |
 | A.8.8 strings | `StringLiteral` | done | (pass-through tokens) | — |
 
 ## Annex A.9 — General
