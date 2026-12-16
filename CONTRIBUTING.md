@@ -39,6 +39,6 @@ serve common SystemVerilog code.
 
 ## Linting
 
-Linting is not implemented yet. The intended direction is a `svlint`-inspired
-or compatibility-oriented pass that can coexist with the formatter in a single
-tool. Do not document lint rules as available until the CLI exposes them.
+`vuff lint` runs the `svlint` rules through `crates/vuff_linter`, which
+translates `vuff.toml` into an `svlint` configuration. Do not document lint
+rules as available until the CLI exposes them.

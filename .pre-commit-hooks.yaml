@@ -1,9 +1,9 @@
 - id: vuff-format
   name: vuff format
   description: Format SystemVerilog source with vuff (writes changes in place).
-  entry: scripts/vuff-pre-commit format
+  entry: scripts/vuff-pre-commit format --inplace
   language: script
-  types_or: [systemverilog, verilog]
+  types_or: [system-verilog, verilog]
   files: '\.(sv|svh|v|vh)$'
   require_serial: false
   pass_filenames: true
@@ -13,7 +13,7 @@
   description: Fail if any SystemVerilog source would be reformatted by vuff. Does not write changes.
   entry: scripts/vuff-pre-commit format --check
   language: script
-  types_or: [systemverilog, verilog]
+  types_or: [system-verilog, verilog]
   files: '\.(sv|svh|v|vh)$'
   require_serial: false
   pass_filenames: true
@@ -23,7 +23,7 @@
   description: Run the vuff linter (svlint-backed) over SystemVerilog sources.
   entry: scripts/vuff-pre-commit lint
   language: script
-  types_or: [systemverilog, verilog]
+  types_or: [system-verilog, verilog]
   files: '\.(sv|svh|v|vh)$'
   require_serial: false
   pass_filenames: true

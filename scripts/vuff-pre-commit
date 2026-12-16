@@ -98,39 +98,34 @@ if [[ ! -x "$BIN_PATH" ]]; then
   log "downloading $URL"
 
   fetch() {
-    local url="$1" out="$2" required="$3"
+    local url="$1" out="$2"
     if command -v curl >/dev/null 2>&1; then
-      if [[ "$required" == "required" ]]; then
-        curl --fail --silent --show-error --location --output "$out" "$url"
-      else
-        curl --fail --silent --show-error --location --output "$out" "$url" 2>/dev/null
-      fi
+      curl --fail --silent --show-error --location --output "$out" "$url"
     elif command -v wget >/dev/null 2>&1; then
-      if [[ "$required" == "required" ]]; then
-        wget --quiet --output-document "$out" "$url"
-      else
-        wget --quiet --output-document "$out" "$url" 2>/dev/null
-      fi
+      wget --quiet --output-document "$out" "$url"
     else
       die "need curl or wget on PATH to fetch the vuff binary"
     fi
   }
 
-  if ! fetch "$URL" "$TMP/$ARCHIVE" required; then
-    die "failed to download $URL — pin your hook 'rev' to a tagged release of $REPO"
-  fi
+  sha256_check() {
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum -c "$1" >/dev/null
+    elif command -v shasum >/dev/null 2>&1; then
+      shasum -a 256 -c "$1" >/dev/null
+    else
+      die "need sha256sum or shasum on PATH to verify $ARCHIVE (set VUFF_SKIP_VERIFY=1 to skip)"
+    fi
+  }
 
-  if [[ "${VUFF_SKIP_VERIFY:-}" != "1" ]] && fetch "$CKSUM_URL" "$TMP/$ARCHIVE.sha256" optional; then
-    (
-      cd "$TMP"
-      if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum -c "$ARCHIVE.sha256" >/dev/null
-      elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 -c "$ARCHIVE.sha256" >/dev/null
-      else
-        log "no sha256 tool found; skipping verification"
-      fi
-    ) || die "checksum mismatch for $ARCHIVE"
+  fetch "$URL" "$TMP/$ARCHIVE" \
+    || die "failed to download $URL. Pin your hook 'rev' to a tagged release of $REPO"
+
+  if [[ "${VUFF_SKIP_VERIFY:-}" != "1" ]]; then
+    fetch "$CKSUM_URL" "$TMP/$ARCHIVE.sha256" \
+      || die "failed to download $CKSUM_URL (set VUFF_SKIP_VERIFY=1 to skip verification)"
+    (cd "$TMP" && sha256_check "$ARCHIVE.sha256") \
+      || die "could not verify the checksum of $ARCHIVE"
   fi
 
   case "$ARCHIVE_EXT" in
@@ -151,8 +146,13 @@ if [[ ! -x "$BIN_PATH" ]]; then
   EXTRACTED="$(find "$TMP" -type f -name "$BIN_NAME" -print -quit)"
   [[ -n "$EXTRACTED" ]] || die "$BIN_NAME not found inside $ARCHIVE"
 
-  cp "$EXTRACTED" "$BIN_PATH"
-  chmod +x "$BIN_PATH"
+  STAGED="$(mktemp "$INSTALL_DIR/$BIN_NAME.XXXXXX")"
+  cp "$EXTRACTED" "$STAGED"
+  chmod 755 "$STAGED"
+  mv -f "$STAGED" "$BIN_PATH"
+
+  rm -rf "$TMP"
+  trap - EXIT
 fi
 
 exec "$BIN_PATH" "$@"

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Opt-in smoke test: run `vuff format --check` across pinned SHAs of well-known
+# Opt-in smoke test: run `vuff format --check` across well-known
 # SystemVerilog designs. Reports per-project pass/fail counts but never fails
 # the CI by itself (that's the whole point of "smoke").
 #
 # Usage: scripts/corpus.sh
 #
-# Repos are cloned shallow at pinned commits into target/corpus/ and cached
-# between runs.
+# Repos are cloned shallow from the branches below into target/corpus/ and
+# cached between runs. Delete that directory to fetch newer commits.
 
 set -u -o pipefail
 
@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORPUS_DIR="$ROOT/target/corpus"
 mkdir -p "$CORPUS_DIR"
 
-# Pinned repositories. Bump the SHAs deliberately.
+# name|url|branch
 declare -a REPOS=(
   "lowrisc/ibex|https://github.com/lowRISC/ibex.git|master"
   "black-parrot|https://github.com/black-parrot/black-parrot.git|master"
