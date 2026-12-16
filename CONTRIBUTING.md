@@ -1,6 +1,6 @@
 # Contributing
 
-`vuff` is currently unreleased. Contributions should keep the formatter
+`vuff` is pre-1.0. Contributions should keep the formatter
 conservative, idempotent, and predictable.
 
 ## Toolchain

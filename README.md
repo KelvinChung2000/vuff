@@ -2,7 +2,7 @@
 
 # vuff
 
-`vuff` is an unreleased SystemVerilog formatter and future linter inspired by
+`vuff` is a SystemVerilog formatter and future linter inspired by
 Ruff, Black, and the low-configuration style of tools that can be dropped into
 a project without a long formatting debate.
 
@@ -26,12 +26,47 @@ directive and attribute placement sane.
 
 ## Status
 
-This repository is pre-release. The formatter exists. Linting is wired through
+`vuff` is pre-1.0. The formatter exists. Linting is wired through
 the `svlint` crate behind the `vuff lint` frontend, and the language server is
 vendored from `svls` so `vuff` can remain the public interface while still
 reading `vuff.toml`.
 
 The public tool and Rust workspace now use the `vuff` name throughout.
+
+## Install
+
+On Linux, macOS or Windows with Git Bash, download the prebuilt binary of the
+latest release:
+
+```sh
+curl -LsSf https://raw.githubusercontent.com/KelvinChung2000/vuff/main/scripts/install.sh | sh
+```
+
+The installer verifies the sha256 of the archive and writes `vuff` to
+`~/.local/bin`, which must be on `PATH`. Run it again to upgrade. The Linux
+binaries need glibc 2.18 or later, so use Nix or Cargo on Alpine and NixOS. Set
+variables on `sh` to change what the installer does:
+
+```sh
+curl -LsSf https://raw.githubusercontent.com/KelvinChung2000/vuff/main/scripts/install.sh | VUFF_VERSION=X.Y.Z VUFF_INSTALL_DIR=/opt/vuff/bin sh
+```
+
+| Variable | Purpose |
+|---|---|
+| `VUFF_VERSION` | Release to install (default: the latest release). |
+| `VUFF_INSTALL_DIR` | Directory that receives the binary (default: `~/.local/bin`). |
+| `VUFF_REPO` | `owner/name` of the GitHub repo to download from (default: `KelvinChung2000/vuff`). |
+| `VUFF_SKIP_VERIFY` | Set to `1` to skip sha256 verification of the archive. |
+
+With Nix flakes on Linux or Apple silicon macOS, run `vuff` once or add it to a
+profile. Nix compiles it from source:
+
+```sh
+nix run github:KelvinChung2000/vuff -- --help
+nix profile install github:KelvinChung2000/vuff
+```
+
+Append a tag, as in `github:KelvinChung2000/vuff/vX.Y.Z`, to pin a release.
 
 ## Build
 
