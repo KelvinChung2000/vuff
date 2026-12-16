@@ -52,12 +52,13 @@ impl SpacingToken<'_> {
 }
 
 /// Binary operators that should always have a space on both sides.
-/// Intentionally excludes `-` and `&`/`|`/`^`/`~` because they are also
-/// unary — distinguishing needs CST context.
+/// The caller rules out a unary `+` or `-` through `is_prefix_operator`.
+/// `&`, `|` and `^` keep the spacing of the input.
 fn is_binary_operator(t: &str) -> bool {
     matches!(
         t,
-        "+" | "*"
+        "+" | "-"
+            | "*"
             | "/"
             | "%"
             | "=="
