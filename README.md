@@ -68,6 +68,13 @@ nix profile install github:KelvinChung2000/vuff
 
 Append a tag, as in `github:KelvinChung2000/vuff/vX.Y.Z`, to pin a release.
 
+With a Rust toolchain, compile and install it through Cargo. Add `--tag vX.Y.Z`
+to pin a release:
+
+```sh
+cargo install --locked --git https://github.com/KelvinChung2000/vuff vuff
+```
+
 ## Build
 
 Install a Rust toolchain, then build from the repository root:
