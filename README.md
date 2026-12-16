@@ -1,4 +1,4 @@
-![vuff logo](docs/assets/logo.svg)
+![vuff logo](https://raw.githubusercontent.com/KelvinChung2000/vuff/main/docs/assets/logo.svg)
 
 # vuff
 
