@@ -1,3 +1,5 @@
+![vuff logo](docs/assets/logo.svg)
+
 # vuff
 
 `vuff` is an unreleased SystemVerilog formatter and future linter inspired by

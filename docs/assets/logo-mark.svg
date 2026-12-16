@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="vuff">
+  <title>vuff</title>
+  <rect width="128" height="128" rx="28" fill="#2F3768"/>
+  <rect x="18" y="18" width="27" height="13" rx="6.5" fill="#F6EBDD"/>
+  <rect x="83" y="18" width="27" height="13" rx="6.5" fill="#CC6B2C"/>
+  <rect x="26" y="38" width="27" height="13" rx="6.5" fill="#F6EBDD"/>
+  <rect x="75" y="38" width="27" height="13" rx="6.5" fill="#CC6B2C"/>
+  <rect x="34" y="58" width="27" height="13" rx="6.5" fill="#F6EBDD"/>
+  <rect x="67" y="58" width="27" height="13" rx="6.5" fill="#CC6B2C"/>
+  <rect x="42" y="78" width="44" height="13" rx="6.5" fill="#F6EBDD"/>
+  <rect x="50" y="98" width="28" height="13" rx="6.5" fill="#CC6B2C"/>
+</svg>
