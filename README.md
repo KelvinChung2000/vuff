@@ -47,11 +47,11 @@ cargo run -p vuff --bin vuff -- --help
 
 ## Usage
 
-Format files in place:
+Print a formatted file to stdout, or rewrite files in place with `-i`:
 
 ```sh
 vuff format path/to/file.sv
-vuff format rtl/
+vuff format -i rtl/
 ```
 
 Check whether files are already formatted:
@@ -82,6 +82,7 @@ Show resolved configuration:
 
 ```sh
 vuff config show
+vuff config show --config path/to/vuff.toml
 ```
 
 Run the language server over stdio:
@@ -89,6 +90,9 @@ Run the language server over stdio:
 ```sh
 vuff server
 ```
+
+A file that cannot be formatted is reported and left unchanged. The other
+files are still processed, and the exit code is 2.
 
 Directory inputs are walked recursively. Files with these extensions are
 formatted: `.sv`, `.svh`, `.v`, and `.vh`.
@@ -100,7 +104,7 @@ project config. Resolution order is:
 
 1. `--config path/to/vuff.toml`
 2. `VUFF_CONFIG`
-3. Walk up from the input path looking for `vuff.toml`
+3. Walk up from each input path looking for `vuff.toml`
 4. Built-in defaults
 
 Example:
@@ -110,16 +114,25 @@ Example:
 line_width = 100
 indent_width = 2
 indent_style = "spaces"
+exclude = ["^vendor/"]
 
 [format]
 begin_style = "k_and_r"
-port_list_style = "one_per_line"
-trailing_comma = "multiline"
 wrap_default_nettype = false
 ```
 
 Settings that must agree between linting and formatting live under
-`[option]`. Formatter-only behavior lives under `[format]`.
+`[option]`. Formatter-only behavior lives under `[format]`. An unknown
+`[format]` key is an error.
+
+`exclude` is a list of regular expressions. `vuff format` and `vuff lint`
+skip every file whose path matches one. The path is the one given on the
+command line, with `/` separators and without a leading `./`.
+
+## Limitations
+
+A file that uses a macro it does not define, such as one from an included
+header, cannot be parsed. `vuff format` reports it and leaves it unchanged.
 
 The formatter intentionally has few knobs. New options should only be added
 when they cover real SystemVerilog style constraints that cannot be handled by
@@ -151,7 +164,7 @@ Three hook ids are exposed:
 
 | id | Behavior | Typical use |
 |---|---|---|
-| `vuff-format` | Runs `vuff format` and rewrites files in place. pre-commit then fails the commit if anything changed, prompting a re-stage. | Local commits — autofix style. |
+| `vuff-format` | Runs `vuff format --inplace` and rewrites files in place. pre-commit then fails the commit if anything changed, prompting a re-stage. | Local commits — autofix style. |
 | `vuff-format-check` | Runs `vuff format --check`. Reports would-reformat files and fails without writing. | CI / `pre-commit run --all-files` in pipelines that should never mutate the tree. |
 | `vuff-lint` | Runs `vuff lint`. | Optional; pair with a `vuff.toml` that enables the lint rules you want. |
 

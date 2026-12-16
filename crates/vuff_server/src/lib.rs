@@ -9,15 +9,7 @@ pub mod config;
 use backend::Backend;
 use simplelog::{Config as LogConfig, LevelFilter, WriteLogger};
 use std::fs::File;
-use std::path::{Path, PathBuf};
 use tower_lsp::{LspService, Server};
-
-pub const CONFIG_FILE_NAME: &str = vuff_config::CONFIG_FILE_NAME;
-
-#[must_use]
-pub fn find_config_file(start: &Path) -> Option<PathBuf> {
-    vuff_config::find_config_file(start)
-}
 
 pub async fn serve_stdio(debug: bool) -> std::io::Result<()> {
     if debug {

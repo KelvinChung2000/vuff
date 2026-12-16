@@ -23,6 +23,7 @@ use svlint::linter::{LintFailed, Linter, TextRuleEvent};
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{async_trait, Client, LanguageServer};
+use vuff_sv_ast::ParseError;
 
 pub struct Backend {
     client: Client,
@@ -44,11 +45,10 @@ impl Backend {
     fn push_failed(failed: LintFailed, src_path: &PathBuf, s: &str, ret: &mut Vec<Diagnostic>) {
         debug!("{:?}", failed);
         if failed.path == *src_path {
-            let (line, col) = get_position(s, failed.beg);
             ret.push(Diagnostic::new(
                 Range::new(
-                    Position::new(line, col),
-                    Position::new(line, col + failed.len as u32),
+                    position_at(s, failed.beg),
+                    position_at(s, failed.beg + failed.len),
                 ),
                 Some(DiagnosticSeverity::WARNING),
                 Some(NumberOrString::String(failed.name)),
@@ -94,10 +94,6 @@ impl Backend {
                     let define = Define::new(ident.clone(), vec![], text);
                     defines.insert(ident, Some(define));
                 }
-                for plugin in &config.verilog.plugins {
-                    debug!("plugin: {:?}", &plugin);
-                    linter.load(&plugin).unwrap();
-                }
             };
             debug!("include_paths: {:?}", include_paths);
             debug!("defines: {:?}", defines);
@@ -131,33 +127,14 @@ impl Backend {
             let parsed = parse_sv_str(&s, &src_path, &defines, &include_paths, false, false);
             match parsed {
                 Ok((syntax_tree, _new_defines)) => {
-                    for event in syntax_tree.into_iter().event() {
-                        for failed in linter.syntaxrules_check(&syntax_tree, &event) {
-                            Self::push_failed(failed, &src_path, &s, &mut ret);
-                        }
+                    for failed in vuff_linter::syntax_failures(linter, &s, &src_path, &syntax_tree)
+                    {
+                        Self::push_failed(failed, &src_path, &s, &mut ret);
                     }
                 }
                 Err(x) => {
                     debug!("parse_error: {:?}", x);
-                    if let sv_parser::Error::Parse(Some((path, pos))) = x {
-                        if path.as_path() == src_path {
-                            let (line, col) = get_position(s, pos);
-                            let line_end = get_line_end(s, pos);
-                            let len = line_end - pos as u32;
-                            ret.push(Diagnostic::new(
-                                Range::new(
-                                    Position::new(line, col),
-                                    Position::new(line, col + len),
-                                ),
-                                Some(DiagnosticSeverity::ERROR),
-                                None,
-                                Some(String::from("vuff")),
-                                String::from("parse error"),
-                                None,
-                                None,
-                            ));
-                        }
-                    }
+                    ret.push(parse_diagnostic(x, &src_path, s));
                 }
             }
         } else {
@@ -177,9 +154,7 @@ impl LanguageServer for Backend {
             .and_then(|uri| uri.to_file_path().ok())
             .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-        let config_vuff = search_config_vuff(&search_start);
-        debug!("config_vuff: {:?}", config_vuff);
-        let config = match generate_config(config_vuff.clone()) {
+        let config = match generate_config(&search_start) {
             Ok(x) => x,
             Err(x) => {
                 self.client.show_message(MessageType::WARNING, &x).await;
@@ -188,13 +163,21 @@ impl LanguageServer for Backend {
         };
 
         if config.option.linter {
-            let linter = match generate_linter(&search_start) {
+            let mut linter = match generate_linter(&search_start) {
                 Ok(x) => x,
                 Err(x) => {
                     self.client.show_message(MessageType::WARNING, &x).await;
                     Linter::new(svlint::config::Config::new().enable_all())
                 }
             };
+
+            for plugin in &config.verilog.plugins {
+                debug!("plugin: {:?}", plugin);
+                if let Err(x) = linter.load(plugin) {
+                    let message = format!("Failed to load plugin {}: {x}", plugin.display());
+                    self.client.show_message(MessageType::ERROR, message).await;
+                }
+            }
 
             let mut w = self.linter.write().unwrap();
             *w = Some(linter);
@@ -241,7 +224,7 @@ impl LanguageServer for Backend {
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         debug!("did_open");
-        let path = params.text_document.uri.to_file_path().unwrap();
+        let path = document_path(&params.text_document.uri);
         let diag = self.lint(&params.text_document.text, &path);
         self.client
             .publish_diagnostics(
@@ -254,7 +237,7 @@ impl LanguageServer for Backend {
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         debug!("did_change");
-        let path = params.text_document.uri.to_file_path().unwrap();
+        let path = document_path(&params.text_document.uri);
         let diag = self.lint(&params.content_changes[0].text, &path);
         self.client
             .publish_diagnostics(
@@ -266,26 +249,18 @@ impl LanguageServer for Backend {
     }
 }
 
-fn search_config_vuff(search_start: &Path) -> Option<PathBuf> {
-    if let Ok(c) = env::var("VUFF_CONFIG") {
-        let candidate = Path::new(&c);
-        if candidate.exists() {
-            return Some(candidate.to_path_buf());
-        } else {
-            debug!(
-                "VUFF_CONFIG=\"{}\" does not exist. Searching hierarchically.",
-                c
-            );
-        }
-    }
-
-    vuff_config::find_config_file(search_start)
+fn document_path(uri: &Url) -> PathBuf {
+    uri.to_file_path()
+        .unwrap_or_else(|()| PathBuf::from(uri.path()))
 }
 
-fn generate_config(config: Option<PathBuf>) -> std::result::Result<Config, String> {
-    let path = match config {
-        Some(c) => c,
-        _ => return Ok(Default::default()),
+fn generate_config(search_start: &Path) -> std::result::Result<Config, String> {
+    let env = env::var_os("VUFF_CONFIG");
+    let source = vuff_config::resolve_source(None, env.as_deref(), search_start)
+        .map_err(|err| format!("{err}. Enable all lint rules."))?;
+    let path = match source {
+        vuff_config::ConfigSource::File(path) => path,
+        vuff_config::ConfigSource::Defaults => return Ok(Default::default()),
     };
     let text = std::fs::read_to_string(&path).map_err(|_| {
         format!(
@@ -312,35 +287,73 @@ fn generate_linter(search_start: &Path) -> std::result::Result<Linter, String> {
     Ok(Linter::new(config))
 }
 
-fn get_position(s: &str, pos: usize) -> (u32, u32) {
-    let mut line = 0;
-    let mut col = 0;
-    let mut p = 0;
-    while p < pos {
-        if let Some(c) = s.get(p..p + 1) {
-            if c == "\n" {
-                line += 1;
-                col = 0;
-            } else {
-                col += 1;
-            }
-        } else {
-            col += 1;
+fn parse_diagnostic(error: sv_parser::Error, path: &Path, s: &str) -> Diagnostic {
+    let (range, message) = match error {
+        sv_parser::Error::Parse(Some((failed_path, pos))) if failed_path == path => {
+            let line_end = s[pos..].find('\n').map_or(s.len(), |len| pos + len);
+            let range = Range::new(position_at(s, pos), position_at(s, line_end));
+            (range, String::from("syntax error"))
         }
-        p += 1;
-    }
-    (line, col)
+        error => {
+            let message = ParseError::new(error, s, path).to_string();
+            (Range::default(), message)
+        }
+    };
+    Diagnostic::new(
+        range,
+        Some(DiagnosticSeverity::ERROR),
+        None,
+        Some(String::from("vuff")),
+        message,
+        None,
+        None,
+    )
 }
 
-fn get_line_end(s: &str, pos: usize) -> u32 {
-    let mut p = pos;
-    while p < s.len() {
-        if let Some(c) = s.get(p..p + 1) {
-            if c == "\n" {
-                break;
-            }
+fn position_at(s: &str, offset: usize) -> Position {
+    s.char_indices()
+        .take_while(|&(index, _)| index < offset)
+        .fold(Position::new(0, 0), |position, (_, c)| match c {
+            '\n' => Position::new(position.line + 1, 0),
+            _ => Position::new(position.line, position.character + c.len_utf16() as u32),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_count_utf16_code_units() {
+        let source = "// \u{e9}\u{1f600}x\nlogic a;";
+        for (marker, expected) in [
+            ("\u{e9}", Position::new(0, 3)),
+            ("x", Position::new(0, 6)),
+            ("logic", Position::new(1, 0)),
+            ("a;", Position::new(1, 6)),
+        ] {
+            let offset = source.find(marker).unwrap();
+            assert_eq!(position_at(source, offset), expected, "marker: {marker}");
         }
-        p += 1;
     }
-    p as u32
+
+    #[test]
+    fn every_parse_failure_is_reported() {
+        let path = Path::new("m.sv");
+        let source = "module m;\n  wire a = ;\nendmodule\n";
+        let located = sv_parser::Error::Parse(Some((path.to_path_buf(), 21)));
+        let undefined = sv_parser::Error::DefineNotFound(String::from("FOO"));
+        for (error, start, message) in [
+            (located, Position::new(1, 11), "syntax error"),
+            (
+                undefined,
+                Position::new(0, 0),
+                "macro `FOO` is not defined in this file, so the file cannot be parsed",
+            ),
+        ] {
+            let diagnostic = parse_diagnostic(error, path, source);
+            assert_eq!(diagnostic.range.start, start);
+            assert_eq!(diagnostic.message, message);
+        }
+    }
 }

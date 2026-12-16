@@ -1,8 +1,9 @@
 //! `vuff.toml` loader with shared `[option]` settings and a `[format]` section.
-//!
-//! Milestone 1 stub: type surface only. Discovery + file loading land in
-//! milestone 3.
 
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+
+use regex::Regex;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -41,6 +42,9 @@ pub struct OptionSection {
     pub line_width: Option<u16>,
     pub indent_width: Option<u8>,
     pub indent_style: Option<IndentStyle>,
+    /// Regular expressions matched against each path as the user gave it,
+    /// with `/` separators and without a leading `./`.
+    /// `vuff format` and `vuff lint` both skip a file that matches one.
     pub exclude: Option<Vec<String>>,
 }
 
@@ -96,104 +100,147 @@ impl FormatOptions {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("io error: {0}")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("toml parse error: {0}")]
+    #[error(transparent)]
     Toml(#[from] toml::de::Error),
     #[error("config file not found: {0}")]
-    NotFound(std::path::PathBuf),
+    NotFound(PathBuf),
+    #[error("cannot search for vuff.toml from {directory}: {reason}")]
+    SearchStart {
+        directory: PathBuf,
+        reason: std::io::Error,
+    },
     #[error("shared option `{0}` must be set under [option], not [format]")]
     SharedOptionInFormat(String),
+    #[error("unknown option `{0}` under [format]")]
+    UnknownFormatOption(String),
+    #[error("invalid `exclude` pattern")]
+    InvalidExclude(#[from] regex::Error),
+}
+
+/// The files that `[option].exclude` removes from a run.
+#[derive(Debug, Clone, Default)]
+pub struct PathFilter {
+    patterns: Vec<Regex>,
+}
+
+impl PathFilter {
+    pub fn new(patterns: &[String]) -> Result<Self, ConfigError> {
+        let patterns = patterns
+            .iter()
+            .map(|pattern| Regex::new(pattern))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { patterns })
+    }
+
+    #[must_use]
+    pub fn excludes(&self, path: &Path) -> bool {
+        let path = path.strip_prefix(".").unwrap_or(path);
+        let path = path.to_string_lossy().replace(MAIN_SEPARATOR, "/");
+        self.patterns.iter().any(|pattern| pattern.is_match(&path))
+    }
+
+    pub fn patterns(&self) -> impl Iterator<Item = &str> {
+        self.patterns.iter().map(Regex::as_str)
+    }
 }
 
 /// Resolved view of a config load — the options plus where they came from.
 #[derive(Debug, Clone)]
 pub struct ResolvedConfig {
     pub options: FormatOptions,
+    pub exclude: PathFilter,
     pub source: ConfigSource,
 }
 
 #[derive(Debug, Clone)]
 pub enum ConfigSource {
     Defaults,
-    File(std::path::PathBuf),
+    File(PathBuf),
 }
 
-/// Walk up from `start` looking for `vuff.toml`. If `start` is a file,
-/// we begin the search in its parent directory.
-#[must_use]
-pub fn find_config_file(start: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut cur = if start.is_file() {
-        start.parent()?.to_path_buf()
+/// Walk up from `start` looking for `vuff.toml`. If `start` is not a
+/// directory, the search begins in its parent directory.
+pub fn find_config_file(start: &Path) -> Result<Option<PathBuf>, ConfigError> {
+    Ok(search_directory(start)?
+        .ancestors()
+        .map(|ancestor| ancestor.join(CONFIG_FILE_NAME))
+        .find(|candidate| candidate.is_file()))
+}
+
+fn search_directory(start: &Path) -> Result<PathBuf, ConfigError> {
+    let directory = if start.is_dir() {
+        start
     } else {
-        start.to_path_buf()
+        match start.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        }
     };
-    loop {
-        let candidate = cur.join(CONFIG_FILE_NAME);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !cur.pop() {
-            return None;
-        }
-    }
+    directory
+        .canonicalize()
+        .map_err(|reason| ConfigError::SearchStart {
+            directory: directory.to_path_buf(),
+            reason,
+        })
 }
 
-/// Read and parse a `vuff.toml`, applying shared `[option]` settings and
-/// formatter-specific `[format]` settings.
-pub fn load_file(path: &std::path::Path) -> Result<FormatOptions, ConfigError> {
-    let src = std::fs::read_to_string(path)?;
-    let cfg: VuffConfigFile = toml::from_str(&src)?;
-    validate_config(&cfg)?;
-    Ok(FormatOptions::resolve(&cfg.option, &cfg.format))
-}
-
-fn validate_config(cfg: &VuffConfigFile) -> Result<(), ConfigError> {
-    for key in ["line_width", "indent_width", "indent_style"] {
-        if cfg.format.other.contains_key(key) {
-            return Err(ConfigError::SharedOptionInFormat(key.to_string()));
-        }
-    }
-    Ok(())
-}
-
-/// Full resolution pipeline.
+/// Decide which config file applies.
 ///
 /// Order: explicit `--config` > `VUFF_CONFIG` env > walk-up discovery > defaults.
-/// `search_start` is where walk-up begins (typically cwd, or the first input file).
+/// `search_start` is where walk-up begins (an input path, or the cwd).
+pub fn resolve_source(
+    explicit: Option<&Path>,
+    env_override: Option<&OsStr>,
+    search_start: &Path,
+) -> Result<ConfigSource, ConfigError> {
+    if let Some(path) = explicit.or(env_override.map(Path::new)) {
+        return if path.is_file() {
+            Ok(ConfigSource::File(path.to_path_buf()))
+        } else {
+            Err(ConfigError::NotFound(path.to_path_buf()))
+        };
+    }
+    Ok(find_config_file(search_start)?.map_or(ConfigSource::Defaults, ConfigSource::File))
+}
+
+/// Parse and validate the text of a `vuff.toml`.
+pub fn parse_config(src: &str) -> Result<VuffConfigFile, ConfigError> {
+    let cfg: VuffConfigFile = toml::from_str(src)?;
+    if let Some(key) = cfg.format.other.keys().next() {
+        let key = key.clone();
+        return Err(match key.as_str() {
+            "line_width" | "indent_width" | "indent_style" => {
+                ConfigError::SharedOptionInFormat(key)
+            }
+            _ => ConfigError::UnknownFormatOption(key),
+        });
+    }
+    Ok(cfg)
+}
+
+/// Load the formatter options from the file that [`resolve_source`] picks.
 pub fn load_config(
-    explicit: Option<&std::path::Path>,
-    env_override: Option<&std::ffi::OsStr>,
-    search_start: &std::path::Path,
+    explicit: Option<&Path>,
+    env_override: Option<&OsStr>,
+    search_start: &Path,
 ) -> Result<ResolvedConfig, ConfigError> {
-    if let Some(p) = explicit {
-        if !p.is_file() {
-            return Err(ConfigError::NotFound(p.to_path_buf()));
+    let source = resolve_source(explicit, env_override, search_start)?;
+    let (options, exclude) = match &source {
+        ConfigSource::Defaults => (FormatOptions::default(), PathFilter::default()),
+        ConfigSource::File(path) => {
+            let cfg = parse_config(&std::fs::read_to_string(path)?)?;
+            (
+                FormatOptions::resolve(&cfg.option, &cfg.format),
+                PathFilter::new(cfg.option.exclude.as_deref().unwrap_or_default())?,
+            )
         }
-        return Ok(ResolvedConfig {
-            options: load_file(p)?,
-            source: ConfigSource::File(p.to_path_buf()),
-        });
-    }
-    if let Some(env) = env_override {
-        let p = std::path::PathBuf::from(env);
-        if !p.is_file() {
-            return Err(ConfigError::NotFound(p));
-        }
-        return Ok(ResolvedConfig {
-            options: load_file(&p)?,
-            source: ConfigSource::File(p),
-        });
-    }
-    if let Some(found) = find_config_file(search_start) {
-        return Ok(ResolvedConfig {
-            options: load_file(&found)?,
-            source: ConfigSource::File(found),
-        });
-    }
+    };
     Ok(ResolvedConfig {
-        options: FormatOptions::default(),
-        source: ConfigSource::Defaults,
+        options,
+        exclude,
+        source,
     })
 }
 
@@ -215,12 +262,34 @@ mod tests {
             [format]
             begin_style = "allman"
         "#;
-        let cfg: VuffConfigFile = toml::from_str(src).unwrap();
-        validate_config(&cfg).unwrap();
+        let cfg = parse_config(src).unwrap();
         let opts = FormatOptions::resolve(&cfg.option, &cfg.format);
         assert_eq!(opts.line_width, 120);
         assert_eq!(opts.indent_style, IndentStyle::Tabs);
         assert_eq!(opts.begin_style, BeginStyle::Allman);
+    }
+
+    #[test]
+    fn unknown_format_options_are_rejected() {
+        assert!(matches!(
+            parse_config("[format]\nbegin_stile = \"allman\""),
+            Err(ConfigError::UnknownFormatOption(key)) if key == "begin_stile"
+        ));
+    }
+
+    #[test]
+    fn exclude_matches_paths_without_the_current_directory() {
+        let filter = PathFilter::new(&["^vendor/".to_owned(), r"_gen\.sv$".to_owned()]).unwrap();
+        for (path, excluded) in [
+            ("vendor/a.sv", true),
+            ("./vendor/a.sv", true),
+            ("rtl/vendor/a.sv", false),
+            ("rtl/regs_gen.sv", true),
+            ("rtl/top.sv", false),
+        ] {
+            assert_eq!(filter.excludes(Path::new(path)), excluded, "{path}");
+        }
+        assert!(PathFilter::new(&["(".to_owned()]).is_err());
     }
 
     #[test]
@@ -256,9 +325,8 @@ mod tests {
             [format]
             line_width = 120
         "#;
-        let cfg: VuffConfigFile = toml::from_str(src).unwrap();
         assert!(matches!(
-            validate_config(&cfg),
+            parse_config(src),
             Err(ConfigError::SharedOptionInFormat(key)) if key == "line_width"
         ));
     }
@@ -273,10 +341,31 @@ mod tests {
             "[option]\nline_width = 77\n",
         )
         .unwrap();
-        let found = find_config_file(&nested).unwrap();
-        assert_eq!(found, root.path().join(CONFIG_FILE_NAME));
+        let found = find_config_file(&nested).unwrap().unwrap();
+        assert_eq!(
+            found,
+            root.path().canonicalize().unwrap().join(CONFIG_FILE_NAME)
+        );
         let resolved = load_config(None, None, &nested).unwrap();
         assert_eq!(resolved.options.line_width, 77);
+    }
+
+    #[test]
+    fn search_starts_in_an_absolute_directory() {
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        for (start, expected) in [
+            (".", cwd.clone()),
+            ("not_created.sv", cwd.clone()),
+            ("src", cwd.join("src")),
+            ("src/lib.rs", cwd.join("src")),
+            ("src/../not_created.sv", cwd.clone()),
+        ] {
+            assert_eq!(
+                search_directory(Path::new(start)).unwrap(),
+                expected,
+                "start: {start}"
+            );
+        }
     }
 
     #[test]

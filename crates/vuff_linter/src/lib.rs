@@ -7,41 +7,29 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-pub use svlint::*;
 use sv_parser::{NodeEvent, RefNode, SyntaxTree};
-
-pub const CONFIG_FILE_NAME: &str = vuff_config::CONFIG_FILE_NAME;
+pub use svlint::*;
+use vuff_config::{ConfigSource, PathFilter};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LinterConfigError {
-    #[error("io error: {0}")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("toml parse error: {0}")]
+    #[error(transparent)]
     Toml(#[from] toml::de::Error),
-    #[error("toml serialize error: {0}")]
+    #[error(transparent)]
     TomlSerialize(#[from] toml::ser::Error),
-    #[error("config error: {0}")]
+    #[error(transparent)]
     VuffConfig(#[from] vuff_config::ConfigError),
-    #[error("config file not found: {0}")]
-    NotFound(PathBuf),
 }
 
 #[derive(Debug, Clone)]
 pub struct ResolvedLintConfig {
     pub config: svlint::config::Config,
-    pub source: vuff_config::ConfigSource,
-}
-
-#[must_use]
-pub fn find_config_file(start: &Path) -> Option<PathBuf> {
-    vuff_config::find_config_file(start)
-}
-
-pub fn load_file(path: &Path) -> Result<svlint::config::Config, LinterConfigError> {
-    let src = std::fs::read_to_string(path)?;
-    config_from_vuff_toml(&src)
+    pub exclude: PathFilter,
+    pub source: ConfigSource,
 }
 
 pub fn load_config(
@@ -49,38 +37,36 @@ pub fn load_config(
     env_override: Option<&OsStr>,
     search_start: &Path,
 ) -> Result<ResolvedLintConfig, LinterConfigError> {
-    if let Some(p) = explicit {
-        if !p.is_file() {
-            return Err(LinterConfigError::NotFound(p.to_path_buf()));
-        }
-        return Ok(ResolvedLintConfig {
-            config: load_file(p)?,
-            source: vuff_config::ConfigSource::File(p.to_path_buf()),
-        });
-    }
-
-    if let Some(env) = env_override {
-        let p = PathBuf::from(env);
-        if !p.is_file() {
-            return Err(LinterConfigError::NotFound(p));
-        }
-        return Ok(ResolvedLintConfig {
-            config: load_file(&p)?,
-            source: vuff_config::ConfigSource::File(p),
-        });
-    }
-
-    if let Some(found) = find_config_file(search_start) {
-        return Ok(ResolvedLintConfig {
-            config: load_file(&found)?,
-            source: vuff_config::ConfigSource::File(found),
-        });
-    }
-
+    let shared = vuff_config::load_config(explicit, env_override, search_start)?;
+    let config = match &shared.source {
+        ConfigSource::Defaults => config_from_vuff_toml("")?,
+        ConfigSource::File(path) => config_from_vuff_toml(&std::fs::read_to_string(path)?)?,
+    };
     Ok(ResolvedLintConfig {
-        config: config_from_vuff_toml("")?,
-        source: vuff_config::ConfigSource::Defaults,
+        config,
+        exclude: shared.exclude,
+        source: shared.source,
     })
+}
+
+/// Run the syntax rules over `tree` and return the failures located in
+/// `path` itself. `src` is the text of `path`.
+pub fn syntax_failures(
+    linter: &mut linter::Linter,
+    src: &str,
+    path: &Path,
+    tree: &SyntaxTree,
+) -> Vec<linter::LintFailed> {
+    let continuation_starts = ternary_continuation_line_starts(src, path, tree);
+    tree.into_iter()
+        .event()
+        .flat_map(|event| linter.syntaxrules_check(tree, &event))
+        .filter(|failure| failure.path == path)
+        .filter(|failure| {
+            failure.name != "style_indent"
+                || !is_ternary_continuation_indent(src, &continuation_starts, failure.beg)
+        })
+        .collect()
 }
 
 /// Byte offsets at which a multi-line ternary chain `:` is followed by
@@ -88,8 +74,7 @@ pub fn load_config(
 /// newline is a chain continuation: its leading indent is anchored to
 /// the column right after the chain's `=` / `<=` (a non-grid column),
 /// so `style_indent` should not flag it.
-#[must_use]
-pub fn ternary_continuation_line_starts(src: &str, tree: &SyntaxTree) -> HashSet<usize> {
+fn ternary_continuation_line_starts(src: &str, path: &Path, tree: &SyntaxTree) -> HashSet<usize> {
     struct Chain {
         colons: Vec<usize>,
         multiline: bool,
@@ -101,30 +86,28 @@ pub fn ternary_continuation_line_starts(src: &str, tree: &SyntaxTree) -> HashSet
     for ev in tree.into_iter().event() {
         match ev {
             NodeEvent::Enter(RefNode::ConditionalExpression(ce)) => {
-                let colon_offset = ce.nodes.4.nodes.0.offset;
+                depth += 1;
+                let Some((_, colon_offset)) = tree
+                    .get_origin(&ce.nodes.4.nodes.0)
+                    .filter(|(origin, _)| origin.as_path() == path)
+                else {
+                    continue;
+                };
                 let trailing = src.get(colon_offset + 1..).unwrap_or("");
                 let has_newline = trailing
                     .chars()
                     .take_while(|c| c.is_whitespace())
                     .any(|c| c == '\n');
 
-                let idx = if let Some(idx) = root_chain_idx {
-                    chains[idx].colons.push(colon_offset);
-                    if has_newline {
-                        chains[idx].multiline = true;
-                    }
-                    idx
-                } else {
+                let idx = *root_chain_idx.get_or_insert_with(|| {
                     chains.push(Chain {
-                        colons: vec![colon_offset],
-                        multiline: has_newline,
+                        colons: Vec::new(),
+                        multiline: false,
                     });
-                    let idx = chains.len() - 1;
-                    root_chain_idx = Some(idx);
-                    idx
-                };
-                let _ = idx;
-                depth += 1;
+                    chains.len() - 1
+                });
+                chains[idx].colons.push(colon_offset);
+                chains[idx].multiline |= has_newline;
             }
             NodeEvent::Leave(RefNode::ConditionalExpression(_)) => {
                 depth = depth.saturating_sub(1);
@@ -157,8 +140,7 @@ pub fn ternary_continuation_line_starts(src: &str, tree: &SyntaxTree) -> HashSet
 /// start of the matched `\n[ ]*` region, so the offending indent lives
 /// just after the run of newline bytes — skip past them, then check
 /// against the precomputed chain-continuation line starts.
-#[must_use]
-pub fn is_ternary_continuation_indent(
+fn is_ternary_continuation_indent(
     src: &str,
     chain_continuation_starts: &HashSet<usize>,
     pos: usize,
@@ -172,7 +154,7 @@ pub fn is_ternary_continuation_indent(
 }
 
 pub fn config_from_vuff_toml(src: &str) -> Result<svlint::config::Config, LinterConfigError> {
-    let cfg: vuff_config::VuffConfigFile = toml::from_str(src)?;
+    let cfg = vuff_config::parse_config(src)?;
     let format_options = vuff_config::FormatOptions::resolve(&cfg.option, &cfg.format);
     let mut value: toml::Value = toml::from_str(src)?;
 
@@ -208,6 +190,10 @@ pub fn config_from_vuff_toml(src: &str) -> Result<svlint::config::Config, Linter
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use svlint::linter::Linter;
+    use vuff_config::CONFIG_FILE_NAME;
 
     #[test]
     fn translates_shared_vuff_options_for_svlint() {
@@ -252,5 +238,27 @@ mod tests {
 
         let cfg = load_config(None, None, &nested).unwrap();
         assert_eq!(cfg.config.option.textwidth, 90);
+    }
+
+    #[test]
+    fn ternary_continuation_lines_are_exempt_from_style_indent() {
+        let chain =
+            "module m;\n  assign y = a ? b :\n             c ? d :\n             e;\nendmodule\n";
+        for prefix in [
+            "",
+            "`ifdef ABSENT\nlogic dropped;\n`endif\n",
+            "`define LONG 123456\n",
+        ] {
+            let src = format!("{prefix}{chain}");
+            let path = PathBuf::from("m.sv");
+            let include_paths: [PathBuf; 0] = [];
+            let (tree, _) =
+                sv_parser::parse_sv_str(&src, &path, &HashMap::new(), &include_paths, false, false)
+                    .unwrap();
+            let config =
+                config_from_vuff_toml("[textrules]\n[syntaxrules]\nstyle_indent = true").unwrap();
+            let failures = syntax_failures(&mut Linter::new(config), &src, &path, &tree);
+            assert!(failures.is_empty(), "prefix {prefix:?}: {failures:?}");
+        }
     }
 }
