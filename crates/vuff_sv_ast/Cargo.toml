@@ -8,7 +8,6 @@ repository.workspace = true
 
 [dependencies]
 sv-parser.workspace = true
-vuff_diagnostics.workspace = true
 thiserror.workspace = true
 
 [lints]

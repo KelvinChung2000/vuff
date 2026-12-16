@@ -7,9 +7,9 @@ module m;
 endmodule
 // expected -----
 module m;
-`ifdef A
-  `ifdef B
-    logic a;
+  `ifdef A
+    `ifdef B
+      logic a;
+    `endif
   `endif
-`endif
 endmodule

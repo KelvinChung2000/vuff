@@ -623,19 +623,19 @@ module picorv32 #(
     always @(posedge clk) begin
         if (resetn && !trap) begin
             if (mem_do_prefetch || mem_do_rinst || mem_do_rdata)
-                    `assert(!mem_do_wdata);
+                `assert(!mem_do_wdata);
 
             if (mem_do_prefetch || mem_do_rinst)
-                    `assert(!mem_do_rdata);
+                `assert(!mem_do_rdata);
 
             if (mem_do_rdata)
-                    `assert(!mem_do_prefetch && !mem_do_rinst);
+                `assert(!mem_do_prefetch && !mem_do_rinst);
 
             if (mem_do_wdata)
-                    `assert(!(mem_do_prefetch || mem_do_rinst || mem_do_rdata));
+                `assert(!(mem_do_prefetch || mem_do_rinst || mem_do_rdata));
 
             if (mem_state == 2 || mem_state == 3)
-                    `assert(mem_valid || mem_do_prefetch);
+                `assert(mem_valid || mem_do_prefetch);
         end
     end
 
@@ -670,10 +670,10 @@ module picorv32 #(
                     end
                 end
                 1: begin
-                        `assert(mem_wstrb == 0);
-                        `assert(mem_do_prefetch || mem_do_rinst || mem_do_rdata);
-                        `assert(mem_valid == !mem_la_use_prefetched_high_word);
-                        `assert(mem_instr == (mem_do_prefetch || mem_do_rinst));
+                    `assert(mem_wstrb == 0);
+                    `assert(mem_do_prefetch || mem_do_rinst || mem_do_rdata);
+                    `assert(mem_valid == !mem_la_use_prefetched_high_word);
+                    `assert(mem_instr == (mem_do_prefetch || mem_do_rinst));
                     if (mem_xfer) begin
                         if (COMPRESSED_ISA && mem_la_read) begin
                             mem_valid <= 1;
@@ -696,16 +696,16 @@ module picorv32 #(
                     end
                 end
                 2: begin
-                        `assert(mem_wstrb != 0);
-                        `assert(mem_do_wdata);
+                    `assert(mem_wstrb != 0);
+                    `assert(mem_do_wdata);
                     if (mem_xfer) begin
                         mem_valid <= 0;
                         mem_state <= 0;
                     end
                 end
                 3: begin
-                        `assert(mem_wstrb == 0);
-                        `assert(mem_do_prefetch);
+                    `assert(mem_wstrb == 0);
+                    `assert(mem_do_prefetch);
                     if (mem_do_rinst) begin
                         mem_state <= 0;
                     end
@@ -766,24 +766,15 @@ module picorv32 #(
     assign is_rdcycle_rdcycleh_rdinstr_rdinstrh = |{instr_rdcycle, instr_rdcycleh, instr_rdinstr, instr_rdinstrh};
 
     reg [63:0] new_ascii_instr;
-    `FORMAL_KEEP
-    reg [63:0] dbg_ascii_instr;
-    `FORMAL_KEEP
-    reg [31:0] dbg_insn_imm;
-    `FORMAL_KEEP
-    reg [4:0] dbg_insn_rs1;
-    `FORMAL_KEEP
-    reg [4:0] dbg_insn_rs2;
-    `FORMAL_KEEP
-    reg [4:0] dbg_insn_rd;
-    `FORMAL_KEEP
-    reg [31:0] dbg_rs1val;
-    `FORMAL_KEEP
-    reg [31:0] dbg_rs2val;
-    `FORMAL_KEEP
-    reg dbg_rs1val_valid;
-    `FORMAL_KEEP
-    reg dbg_rs2val_valid;
+    `FORMAL_KEEP reg [63:0] dbg_ascii_instr;
+    `FORMAL_KEEP reg [31:0] dbg_insn_imm;
+    `FORMAL_KEEP reg [4:0] dbg_insn_rs1;
+    `FORMAL_KEEP reg [4:0] dbg_insn_rs2;
+    `FORMAL_KEEP reg [4:0] dbg_insn_rd;
+    `FORMAL_KEEP reg [31:0] dbg_rs1val;
+    `FORMAL_KEEP reg [31:0] dbg_rs2val;
+    `FORMAL_KEEP reg dbg_rs1val_valid;
+    `FORMAL_KEEP reg dbg_rs2val_valid;
 
     always @* begin
         new_ascii_instr = "";
@@ -1275,8 +1266,7 @@ module picorv32 #(
     reg [7:0] cpu_state;
     reg [1:0] irq_state;
 
-    `FORMAL_KEEP
-    reg [127:0] dbg_ascii_state;
+    `FORMAL_KEEP reg [127:0] dbg_ascii_state;
 
     always @* begin
         dbg_ascii_state = "";
@@ -1596,7 +1586,7 @@ module picorv32 #(
                             `debug($display("ST_RD:  %2d 0x%08x, BRANCH 0x%08x", latched_rd, reg_pc + (latched_compr ? 2 : 4), current_pc);)
                         end
                         latched_store && !latched_branch: begin
-                        `debug($display("ST_RD:  %2d 0x%08x", latched_rd, latched_stalu ? alu_out_q : reg_out);)
+                            `debug($display("ST_RD:  %2d 0x%08x", latched_rd, latched_stalu ? alu_out_q : reg_out);)
                         end
                         ENABLE_IRQ && irq_state[0]: begin
                             current_pc = PROGADDR_IRQ;
@@ -2473,7 +2463,7 @@ module picorv32_pcpi_fast_mul #(
     end
 
     always @(posedge clk) begin
-        if (instr_any_mul && ! (EXTRA_MUL_FFS ? active[3:0] : active[1:0])) begin
+        if (instr_any_mul && !(EXTRA_MUL_FFS ? active[3:0] : active[1:0])) begin
             if (instr_rs1_signed)
                 rs1 <= $signed(pcpi_rs1);
             else
@@ -2590,7 +2580,7 @@ module picorv32_pcpi_div (
                     pcpi_rd <= outsign ? -quotient : quotient;
                 else
                     pcpi_rd <= outsign ? -dividend : dividend;
-                `endif
+            `endif
         end else begin
             if (divisor <= dividend) begin
                 dividend <= dividend - divisor;

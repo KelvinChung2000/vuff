@@ -15,8 +15,10 @@
 
 use std::ops::Range;
 
-use vuff_sv_ast::{DirectiveDetail, DirectiveKind, Parsed, PpRange, Token};
+use vuff_sv_ast::{DirectiveDetail, DirectiveKind, IfdefBranchKind, Parsed, PpRange};
 
+use crate::expr::call_site;
+use crate::extent::TokenExtent;
 use crate::indent_map::{chain_depth_at, collect_branch_body_intervals};
 use crate::tokens::trivia::block_state_after;
 
@@ -37,6 +39,39 @@ pub(crate) struct TriviaSlice {
     pub(crate) pp_newline_count: u32,
     /// Segments in original-source order.
     pub(crate) segments: Vec<TriviaSegment>,
+}
+
+impl TriviaSlice {
+    pub(crate) fn has_visible_segment(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|segment| !matches!(segment, TriviaSegment::Blank))
+    }
+
+    pub(crate) fn is_inline_blank(&self) -> bool {
+        self.segments.is_empty() && self.pp_newline_count == 0
+    }
+
+    pub(crate) fn ends_line(&self) -> bool {
+        self.segments
+            .last()
+            .map_or(self.pp_newline_count > 0, |segment| match segment {
+                TriviaSegment::LineComment { nl_after, .. }
+                | TriviaSegment::BlockComment { nl_after, .. }
+                | TriviaSegment::EmptyMacroCall { nl_after, .. } => *nl_after,
+                TriviaSegment::Blank
+                | TriviaSegment::DirectiveLine { .. }
+                | TriviaSegment::IfdefKeyword { .. }
+                | TriviaSegment::SkippedBody { .. } => true,
+            })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChainPosition {
+    Opens,
+    Continues,
+    Closes,
 }
 
 /// One classified piece of the original source between two real tokens.
@@ -80,7 +115,11 @@ pub(crate) enum TriviaSegment {
     /// tokenization. The keyword sits *between* branches (outside any
     /// branch body), so `chain_extra` only counts outer enclosing
     /// chains, not the keyword's own.
-    IfdefKeyword { text: String, chain_extra: u32 },
+    IfdefKeyword {
+        text: String,
+        chain_extra: u32,
+        position: ChainPosition,
+    },
     /// Verbatim body of a `taken=false` branch. `text` is the raw bytes
     /// the preprocessor dropped, with original indentation preserved
     /// and trailing newline / horizontal whitespace stripped.
@@ -88,79 +127,35 @@ pub(crate) enum TriviaSegment {
     /// chain's body.
     SkippedBody { text: String, chain_extra: u32 },
     /// Macro call site whose expansion was empty (e.g. `\`debug(x)`
-    /// when `\`define debug(x)` has no body). `chain_extra` counts the
-    /// branch bodies enclosing the call site.
-    EmptyMacroCall { call_text: String, chain_extra: u32 },
+    /// when `\`define debug(x)` has no body). Laid out like a comment.
+    EmptyMacroCall {
+        call_text: String,
+        nl_before: bool,
+        nl_after: bool,
+        chain_extra: u32,
+    },
 }
 
-/// Build the trivia map from a parse result + token list.
-pub(crate) fn build(parsed: &Parsed, tokens: &[Token<'_>]) -> TriviaMap {
-    let total_orig = parsed.original.len();
-    let total_pp = parsed.text.len();
-
-    // Map every token to its (start, end) in original coords. Falls
-    // back to `last` when origin lookup fails or points backwards
-    // (macro-expansion-internal tokens), so the sequence is monotonic
-    // and gap windows stay sensible.
-    let (tok_orig_start, tok_orig_end) = compute_token_origin_ranges(parsed, tokens);
-
-    // Indexed views of the parser's directive list — sorted by
-    // `original_range.begin` so the classifier can walk a window in
-    // one pass.
+pub(crate) fn build(parsed: &Parsed, extents: &[TokenExtent]) -> TriviaMap {
     let intervals = collect_branch_body_intervals(parsed);
     let directives = collect_directives(parsed, &intervals);
 
-    let mut slices = Vec::with_capacity(tokens.len() + 1);
-    for i in 0..=tokens.len() {
-        let (pp_start, pp_end) = pp_gap(tokens, i, total_pp);
-        let (orig_start, orig_end) = orig_gap(tokens, &tok_orig_start, &tok_orig_end, i, total_orig);
-
-        let segments = classify(parsed, &directives, &intervals, orig_start..orig_end, i == 0);
-        #[allow(clippy::naive_bytecount)]
-        let pp_newline_count = u32::try_from(
-            parsed.text.as_bytes()[pp_start..pp_end]
-                .iter()
-                .filter(|&&b| b == b'\n')
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
-        slices.push(TriviaSlice {
-            pp_newline_count,
-            segments,
-        });
-    }
+    let slices = (0..=extents.len())
+        .map(|i| {
+            let before = i.checked_sub(1).map(|previous| extents[previous]);
+            let after = extents.get(i);
+            let preprocessed = before.map_or(0, |e| e.preprocessed.end)
+                ..after.map_or(parsed.text.len(), |e| e.preprocessed.begin);
+            let original = before.map_or(0, |e| e.original.end)
+                ..after.map_or(parsed.original.len(), |e| e.original.begin);
+            TriviaSlice {
+                pp_newline_count: parsed.text[preprocessed].matches('\n').count() as u32,
+                segments: classify(parsed, &directives, &intervals, original, i == 0),
+            }
+        })
+        .collect();
 
     TriviaMap { slices }
-}
-
-fn pp_gap(tokens: &[Token<'_>], i: usize, total_pp: usize) -> (usize, usize) {
-    if tokens.is_empty() {
-        (0, total_pp)
-    } else if i == 0 {
-        (0, tokens[0].offset)
-    } else if i == tokens.len() {
-        (tokens[i - 1].end(), total_pp)
-    } else {
-        (tokens[i - 1].end(), tokens[i].offset)
-    }
-}
-
-fn orig_gap(
-    tokens: &[Token<'_>],
-    starts: &[usize],
-    ends: &[usize],
-    i: usize,
-    total_orig: usize,
-) -> (usize, usize) {
-    if tokens.is_empty() {
-        (0, total_orig)
-    } else if i == 0 {
-        (0, starts[0])
-    } else if i == tokens.len() {
-        (ends[i - 1], total_orig)
-    } else {
-        (ends[i - 1], starts[i])
-    }
 }
 
 /// One directive emission unit, anchored at a single original byte.
@@ -207,16 +202,17 @@ fn collect_directives(parsed: &Parsed, intervals: &[(usize, usize)]) -> Vec<Dire
                 chains.push((d.original_range, chain));
             }
             DirectiveKind::MacroUsage if d.pp_range.is_none() => {
-                let DirectiveDetail::MacroUsage(ref usage) = d.detail else {
+                let Some(call_site) = call_site(parsed, d) else {
                     continue;
                 };
-                let chain_extra = chain_depth_at(intervals, d.original_range.begin);
                 entries.push(DirectiveEntry {
-                    anchor: d.original_range.begin,
-                    consume: d.original_range,
+                    anchor: call_site.begin,
+                    consume: call_site,
                     segment: TriviaSegment::EmptyMacroCall {
-                        call_text: usage.call_text.trim_end().to_owned(),
-                        chain_extra,
+                        call_text: parsed.original[call_site.begin..call_site.end].to_owned(),
+                        nl_before: true,
+                        nl_after: true,
+                        chain_extra: chain_depth_at(intervals, call_site.begin),
                     },
                 });
             }
@@ -279,7 +275,14 @@ fn expand_chain(
                     begin: kw_start,
                     end: line_end,
                 },
-                segment: TriviaSegment::IfdefKeyword { text, chain_extra },
+                segment: TriviaSegment::IfdefKeyword {
+                    text,
+                    chain_extra,
+                    position: match b.kind {
+                        IfdefBranchKind::Ifdef | IfdefBranchKind::Ifndef => ChainPosition::Opens,
+                        IfdefBranchKind::Elsif | IfdefBranchKind::Else => ChainPosition::Continues,
+                    },
+                },
             });
         }
         if !b.taken {
@@ -317,37 +320,17 @@ fn expand_chain(
                 begin: kw_start,
                 end: line_end,
             },
-            segment: TriviaSegment::IfdefKeyword { text, chain_extra },
+            segment: TriviaSegment::IfdefKeyword {
+                text,
+                chain_extra,
+                position: ChainPosition::Closes,
+            },
         });
     }
 }
 
 fn range_inside_any(r: &PpRange, ranges: &[(usize, usize)]) -> bool {
     ranges.iter().any(|&(b, e)| b <= r.begin && r.end <= e)
-}
-
-fn compute_token_origin_ranges(parsed: &Parsed, tokens: &[Token<'_>]) -> (Vec<usize>, Vec<usize>) {
-    let mut starts = Vec::with_capacity(tokens.len());
-    let mut ends = Vec::with_capacity(tokens.len());
-    let mut last_end: usize = 0;
-    for t in tokens {
-        let start = parsed
-            .origin_in_original(t.offset)
-            .unwrap_or(last_end)
-            .max(last_end);
-        // Map the token's last byte to its origin and add 1 for the
-        // exclusive end. Falls back to `start + len` if the token's
-        // last byte cannot be mapped (synthesized / cross-file).
-        let last_byte = t.end().saturating_sub(1);
-        let end = parsed
-            .origin_in_original(last_byte)
-            .map_or(start + t.len, |p| p + 1)
-            .max(start + 1);
-        starts.push(start);
-        ends.push(end);
-        last_end = end;
-    }
-    (starts, ends)
 }
 
 fn classify(
@@ -357,168 +340,118 @@ fn classify(
     range: Range<usize>,
     is_leading: bool,
 ) -> Vec<TriviaSegment> {
-    let mut out: Vec<TriviaSegment> = Vec::new();
     if range.start >= range.end {
-        return out;
+        return Vec::new();
     }
-    let src = &parsed.original;
-    let window = src.get(range.start..range.end).unwrap_or("");
-    if window.is_empty() {
-        return out;
-    }
-
-    // Locate the first directive entry whose anchor falls inside this
-    // slot. Entries are sorted by anchor; we walk forward only.
-    let mut dir_idx = directives.partition_point(|e| e.anchor < range.start);
-
+    let mut gap = GapClassifier {
+        src: &parsed.original,
+        intervals,
+        out: Vec::new(),
+        blank_run: 0,
+        crossed_newline: is_leading,
+        consumed_terminator: is_leading,
+    };
     let mut cursor = range.start;
-    let mut blank_run: u32 = 0;
-    // Leading slot has no previous token to share a physical line with —
-    // any first-line content there is on its own line.
-    let mut crossed_newline = is_leading;
-    // Two regimes:
-    //   * Initial slot bytes follow a token's last char, so the slot's
-    //     first `\n` is the prev token's terminator — threshold 2.
-    //   * After we emit a comment / directive segment, that line's `\n`
-    //     was already eaten by `had_newline` (or by the explicit skip
-    //     in the directive-entry path), so any further `\n` already
-    //     means a blank line — threshold 1.
-    let mut consumed_terminator = is_leading;
-    let blank_threshold = |consumed: bool| -> u32 { if consumed { 1 } else { 2 } };
-
-    while cursor < range.end {
-        // Drop directive entries whose anchor is before the cursor
-        // (already past).
-        while dir_idx < directives.len() && directives[dir_idx].anchor < cursor {
-            dir_idx += 1;
+    let first = directives.partition_point(|e| e.anchor < range.start);
+    for entry in &directives[first..] {
+        if entry.anchor >= range.end {
+            break;
         }
-        // If a directive anchors at the cursor (or anywhere up to the
-        // current line's end), emit it and jump the cursor past its
-        // consume range.
-        if dir_idx < directives.len() && directives[dir_idx].anchor < range.end {
-            let entry = &directives[dir_idx];
-            if entry.anchor > cursor {
-                consume_plain_lines(
-                    src,
-                    cursor,
-                    entry.anchor,
-                    intervals,
-                    &mut out,
-                    &mut blank_run,
-                    &mut crossed_newline,
-                    &mut consumed_terminator,
-                );
-            }
-            if blank_run >= blank_threshold(consumed_terminator) {
-                out.push(TriviaSegment::Blank);
-            }
-            blank_run = 0;
-            out.push(entry.segment.clone());
-            // Eat the directive's line-ending `\n` so the next
-            // plain-text scan starts on the following physical line.
-            // Without this, the directive's own terminator inflates
-            // `blank_run` and a real blank-line below would emit two
-            // gaps where one is intended.
-            let mut next = entry.consume.end.max(cursor + 1);
-            if next < range.end && src.as_bytes().get(next) == Some(&b'\n') {
-                next += 1;
-            }
-            cursor = next;
-            crossed_newline = true;
-            consumed_terminator = true;
-            dir_idx += 1;
+        if entry.anchor < cursor {
             continue;
         }
+        gap.consume_plain_lines(cursor, entry.anchor);
+        let rest = &parsed.original[entry.consume.end.min(range.end)..range.end];
+        let blanks = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        let ends_line = rest[blanks..].starts_with('\n');
+        gap.push_directive(&entry.segment, ends_line);
 
-        // No more directives in this slot — consume the rest as plain
-        // text lines.
-        consume_plain_lines(
-            src,
-            cursor,
-            range.end,
-            intervals,
-            &mut out,
-            &mut blank_run,
-            &mut crossed_newline,
-            &mut consumed_terminator,
-        );
-        if blank_run >= blank_threshold(consumed_terminator) {
-            out.push(TriviaSegment::Blank);
+        cursor = entry.consume.end.max(cursor + 1);
+        if ends_line {
+            cursor += blanks + "\n".len();
         }
-        blank_run = 0;
-        cursor = range.end;
     }
-
-    out
+    gap.consume_plain_lines(cursor, range.end);
+    gap.flush_blank_run();
+    gap.out
 }
 
-/// Walk physical lines in `[from, to)` and append classified segments.
-/// Blank lines are accumulated in `blank_run`; the caller flushes one
-/// `Blank` segment when transitioning to a directive or end-of-slot.
-///
-/// Multi-line `/* … */` comments are accumulated into a single
-/// `BlockComment` segment whose `text` preserves the interior verbatim
-/// (including original leading whitespace on continuation lines).
-fn consume_plain_lines(
-    src: &str,
-    from: usize,
-    to: usize,
-    intervals: &[(usize, usize)],
-    out: &mut Vec<TriviaSegment>,
-    blank_run: &mut u32,
-    crossed_newline: &mut bool,
-    consumed_terminator: &mut bool,
-) {
-    let mut cursor = from;
-    let mut in_block = false;
-    while cursor < to {
-        let nl = src[cursor..to].find('\n');
-        let line_end = nl.map_or(to, |i| cursor + i + 1);
-        let had_newline = nl.is_some();
-        let raw = &src[cursor..line_end];
-        let line = raw.trim_end_matches('\n').trim_end_matches([' ', '\t']);
-        let trimmed = line.trim_start_matches([' ', '\t']);
+struct GapClassifier<'a> {
+    src: &'a str,
+    intervals: &'a [(usize, usize)],
+    out: Vec<TriviaSegment>,
+    blank_run: u32,
+    crossed_newline: bool,
+    consumed_terminator: bool,
+}
 
-        if in_block {
-            if let Some(TriviaSegment::BlockComment { text, .. }) = out.last_mut() {
-                text.push('\n');
-                text.push_str(line);
-            }
-            in_block = block_state_after(in_block, line);
-            if had_newline {
-                *crossed_newline = true;
-            }
-            cursor = line_end;
-            continue;
+impl GapClassifier<'_> {
+    fn flush_blank_run(&mut self) {
+        let threshold = if self.consumed_terminator { 1 } else { 2 };
+        if self.blank_run >= threshold {
+            self.out.push(TriviaSegment::Blank);
         }
+        self.blank_run = 0;
+    }
 
-        if trimmed.is_empty() {
-            if had_newline {
-                *blank_run += 1;
-            }
-        } else if let Some(seg) = classify_line(
-            trimmed,
-            chain_depth_at(intervals, cursor),
-            *crossed_newline,
-            had_newline,
-        ) {
-            let threshold: u32 = if *consumed_terminator { 1 } else { 2 };
-            if *blank_run >= threshold {
-                out.push(TriviaSegment::Blank);
-            }
-            *blank_run = 0;
-            out.push(seg);
-            in_block = block_state_after(false, line);
-            // This line's `\n` was eaten by `had_newline` and counts as
-            // the next emission's terminator — drop the threshold to 1.
-            *consumed_terminator = true;
+    fn push_segment(&mut self, segment: TriviaSegment) {
+        self.flush_blank_run();
+        self.out.push(segment);
+        self.consumed_terminator = true;
+    }
+
+    fn push_directive(&mut self, segment: &TriviaSegment, ends_line: bool) {
+        let mut segment = segment.clone();
+        if let TriviaSegment::EmptyMacroCall {
+            nl_before,
+            nl_after,
+            ..
+        } = &mut segment
+        {
+            *nl_before = self.crossed_newline;
+            *nl_after = ends_line;
+            self.crossed_newline = ends_line;
         } else {
-            *blank_run = 0;
+            self.crossed_newline = true;
         }
-        if had_newline {
-            *crossed_newline = true;
+        self.push_segment(segment);
+    }
+
+    fn consume_plain_lines(&mut self, from: usize, to: usize) {
+        let mut cursor = from;
+        let mut in_block = false;
+        while cursor < to {
+            let nl = self.src[cursor..to].find('\n');
+            let line_end = nl.map_or(to, |i| cursor + i + 1);
+            let had_newline = nl.is_some();
+            let line = self.src[cursor..line_end]
+                .trim_end_matches('\n')
+                .trim_end_matches([' ', '\t']);
+            let trimmed = line.trim_start_matches([' ', '\t']);
+
+            if in_block {
+                if let Some(TriviaSegment::BlockComment { text, .. }) = self.out.last_mut() {
+                    text.push('\n');
+                    text.push_str(line);
+                }
+                in_block = block_state_after(in_block, line);
+            } else if trimmed.is_empty() {
+                self.blank_run += u32::from(had_newline);
+            } else if let Some(segment) = classify_line(
+                trimmed,
+                chain_depth_at(self.intervals, cursor + line.len() - trimmed.len()),
+                self.crossed_newline,
+                had_newline,
+            ) {
+                self.push_segment(segment);
+                self.crossed_newline = false;
+                in_block = block_state_after(false, line);
+            } else {
+                self.blank_run = 0;
+            }
+            self.crossed_newline |= had_newline;
+            cursor = line_end;
         }
-        cursor = line_end;
     }
 }
 
@@ -553,17 +486,20 @@ fn classify_line(
         // classifier through `directives` and are emitted there; if we
         // also see one here it means the parser didn't index it (rare
         // edge), in which case still preserve it.
-        let kind = first_word_after_backtick(trimmed);
-        let seg = if matches!(kind, "ifdef" | "ifndef" | "elsif" | "else" | "endif") {
-            TriviaSegment::IfdefKeyword {
-                text: trimmed.to_owned(),
+        let position = match first_word_after_backtick(trimmed) {
+            "ifdef" | "ifndef" => Some(ChainPosition::Opens),
+            "elsif" | "else" => Some(ChainPosition::Continues),
+            "endif" => Some(ChainPosition::Closes),
+            _ => None,
+        };
+        let text = trimmed.to_owned();
+        let seg = match position {
+            Some(position) => TriviaSegment::IfdefKeyword {
+                text,
                 chain_extra,
-            }
-        } else {
-            TriviaSegment::DirectiveLine {
-                text: trimmed.to_owned(),
-                chain_extra,
-            }
+                position,
+            },
+            None => TriviaSegment::DirectiveLine { text, chain_extra },
         };
         return Some(seg);
     }
@@ -653,13 +589,16 @@ fn extract_skipped_body(src: &str, body: &PpRange) -> Option<(String, usize, usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::expr::build_macro_calls;
+    use crate::extent::token_extents;
     use std::path::PathBuf;
     use vuff_sv_ast::{parse, tokens};
 
     fn build_for(src: &str) -> (Parsed, TriviaMap) {
         let parsed = parse(src, &PathBuf::from("test.sv")).expect("parse ok");
         let toks = tokens(&parsed.tree);
-        let map = build(&parsed, &toks);
+        let extents = token_extents(&parsed, &toks, &build_macro_calls(&parsed, &toks));
+        let map = build(&parsed, &extents);
         (parsed, map)
     }
 

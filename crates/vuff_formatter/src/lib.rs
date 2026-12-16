@@ -210,7 +210,7 @@ impl<'a> Printer<'a> {
         // Flush any queued line-suffix content (e.g. trailing comments) before
         // the actual break.
         if !self.line_suffix_buf.is_empty() {
-            let buf: Vec<FormatElement> = self.line_suffix_buf.drain(..).collect();
+            let buf = std::mem::take(&mut self.line_suffix_buf);
             self.write_elements(&buf, /*flat=*/ false);
         }
         self.out.push('\n');
@@ -291,7 +291,7 @@ impl<'a> Printer<'a> {
     fn finish(mut self) -> String {
         // Flush any stragglers (no final newline forced).
         if !self.line_suffix_buf.is_empty() {
-            let buf: Vec<FormatElement> = self.line_suffix_buf.drain(..).collect();
+            let buf = std::mem::take(&mut self.line_suffix_buf);
             self.write_elements(&buf, false);
         }
         self.out

@@ -6,10 +6,5 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[dependencies]
-vuff_config.workspace = true
-vuff_diagnostics.workspace = true
-ignore.workspace = true
-
 [lints]
 workspace = true

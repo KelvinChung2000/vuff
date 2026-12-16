@@ -27,8 +27,28 @@ fn no_space_after(t: &str) -> bool {
     matches!(t, "(" | "[" | "." | "::" | "@")
 }
 
-pub(crate) fn no_space_between(prev: &str, curr: &str) -> bool {
+pub(crate) fn is_escaped_identifier(t: &str) -> bool {
+    t.starts_with('\\')
+}
+
+pub(crate) fn no_space_between(prev: SpacingToken<'_>, curr: SpacingToken<'_>) -> bool {
+    let (prev, curr) = (prev.text, curr.text);
+    if is_escaped_identifier(prev) {
+        return false;
+    }
     no_space_after(prev) || no_space_before(curr)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpacingToken<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) is_prefix_operator: bool,
+}
+
+impl SpacingToken<'_> {
+    fn is_binary_operator(self) -> bool {
+        !self.is_prefix_operator && is_binary_operator(self.text)
+    }
 }
 
 /// Binary operators that should always have a space on both sides.
@@ -60,12 +80,13 @@ fn is_binary_operator(t: &str) -> bool {
 }
 
 /// Adjacencies that must have a space even if the input has none.
-pub(crate) fn force_space_between(prev: &str, curr: &str) -> bool {
-    // Attribute open `(*` must be followed by a space, and `*)` preceded by one.
-    if prev == "(*" {
+pub(crate) fn force_space_between(prev: SpacingToken<'_>, curr: SpacingToken<'_>) -> bool {
+    let beside_binary_operator = prev.is_binary_operator() || curr.is_binary_operator();
+    let (prev, curr) = (prev.text, curr.text);
+    if is_escaped_identifier(prev) {
         return true;
     }
-    if curr == "*)" {
+    if matches!(prev, "(*" | "*)") || curr == "*)" {
         return true;
     }
     // Statement/list terminators are never preceded by a space, even if
@@ -94,7 +115,7 @@ pub(crate) fn force_space_between(prev: &str, curr: &str) -> bool {
         return true;
     }
     // Binary operators: space on both sides.
-    if is_binary_operator(prev) || is_binary_operator(curr) {
+    if beside_binary_operator {
         return true;
     }
     false

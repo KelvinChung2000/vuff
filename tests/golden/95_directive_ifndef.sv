@@ -7,5 +7,5 @@ endmodule
 module m;
   `ifndef SYNTH
     initial $display("sim");
-    `endif
+  `endif
 endmodule

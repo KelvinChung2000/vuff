@@ -1,31 +1,18 @@
-//! SystemVerilog formatter.
-//!
-//! v0.1 strategy: a CST-driven token re-emitter. Tokens are preserved
-//! verbatim; inter-token trivia is normalized; spacing/indent decisions
-//! are driven by precomputed CST masks (attributes, ternary colons,
-//! control-header parens, concat braces, select brackets, call parens,
-//! …) and a per-token CST depth map.
-//!
-//! Module map:
-//! * [`context`] — `FormatCtx` (read-only) + `Formatter` (mutable emit)
-//! * [`format_ext`] — the `Format` trait for per-node rules
-//! * [`verbatim`] — the sole token-range emitter; consumes all masks
-//! * [`tokens`] — adjacency spacing, opener/closer tables, trivia emission
-//! * [`source_text`] — Annex A.1.2 root rule
-//! * [`module`], [`stmt`], [`expr`], [`list`], [`attribute`] — CST-mask
-//!   providers grouped by grammar area. Each file computes one mask
-//!   (e.g. `concat_brace_masks`, `control_header_paren_mask`).
-//!
-//! Feature rules will accrete as dedicated per-node emitters migrate off
-//! the shared `verbatim` engine per `docs/spec-tracker.md`.
+//! SystemVerilog formatter. Tokens are written as they are; only the
+//! whitespace between them changes. Masks derived from the CST decide
+//! spacing, indentation and line breaks, and [`verbatim`] applies them
+//! in one pass. [`preservation`] rejects output that changes more.
 
 mod attribute;
 mod context;
 mod expr;
+mod extent;
 mod format_ext;
+mod gap;
 mod indent_map;
 mod list;
 mod module;
+mod preservation;
 mod source_text;
 mod stmt;
 mod tokens;
@@ -39,30 +26,61 @@ use vuff_formatter::print;
 use vuff_sv_ast::{assert_roundtrip, parse, tokens};
 
 use crate::context::{print_options_from, FormatCtx, FormatCtxMasks, Formatter};
+use crate::expr::build_macro_calls;
+use crate::extent::token_extents;
 use crate::format_ext::Format;
+use crate::preservation::assert_preserved;
+pub use crate::preservation::PreservationError;
 use crate::source_text::SourceTextRoot;
+
+pub const BYTE_ORDER_MARK: char = '\u{feff}';
 
 #[derive(Debug, thiserror::Error)]
 pub enum FormatError {
-    #[error("parse error: {0}")]
+    #[error(transparent)]
     Parse(#[from] vuff_sv_ast::ParseError),
-    #[error("round-trip check failed: {0}")]
+    #[error(transparent)]
     RoundTrip(#[from] vuff_sv_ast::RoundTripError),
+    #[error(transparent)]
+    NotPreserved(#[from] PreservationError),
 }
 
-/// Format a SystemVerilog source string.
+/// Format a SystemVerilog source string. Fails rather than returning
+/// output that differs from `src` in anything but whitespace.
+///
+/// The line ending of the first line is used for the whole output. A
+/// leading byte-order mark is kept.
 pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
+    if let Some(text) = src.strip_prefix(BYTE_ORDER_MARK) {
+        return Ok(format!("{BYTE_ORDER_MARK}{}", format_source(text, opts)?));
+    }
+    let uses_crlf = src
+        .split_once('\n')
+        .is_some_and(|(first_line, _)| first_line.ends_with('\r'));
+    let formatted = format_lf_source(&src.replace("\r\n", "\n"), opts)?;
+    Ok(if uses_crlf {
+        formatted.replace('\n', "\r\n")
+    } else {
+        formatted
+    })
+}
+
+fn format_lf_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
     let parsed = parse(src, &PathBuf::from("<input>"))?;
     assert_roundtrip(&parsed.text, &parsed.tree)?;
 
     let toks = tokens(&parsed.tree);
-    let trivia_map = trivia::build(&parsed, &toks);
-    let masks = FormatCtxMasks::build(&parsed, &toks);
-    let ctx = FormatCtx::new(opts, &parsed, &toks, &trivia_map, &masks);
+    let macro_calls = build_macro_calls(&parsed, &toks);
+    let extents = token_extents(&parsed, &toks, &macro_calls);
+    let trivia_map = trivia::build(&parsed, &extents);
+    let masks = FormatCtxMasks::build(&parsed, &toks, &extents, &trivia_map, macro_calls);
+    let ctx = FormatCtx::new(opts, &parsed, &toks, &extents, &trivia_map, &masks);
     let mut f = Formatter::new(opts, toks.len() * 2 + 4);
     SourceTextRoot.fmt(&ctx, &mut f);
 
-    Ok(print(&f.out, &print_options_from(opts)))
+    let print_options = print_options_from(opts);
+    assert_preserved(src, &print(&f.without_insertions(), &print_options))?;
+    Ok(print(&f.out, &print_options))
 }
 
 #[cfg(test)]
@@ -132,6 +150,48 @@ mod tests {
         assert!(out.ends_with('\n'));
         let nl_count = out.chars().filter(|&c| c == '\n').count();
         assert_eq!(nl_count, 1, "exactly one trailing nl: {out:?}");
+    }
+
+    #[test]
+    fn line_ending_follows_the_first_line() {
+        let lf =
+            "module m;\n\n  `define X \\\n    1\n  /* a\n   b */\n  logic a; // c\nendmodule\n";
+        let crlf = lf.replace('\n', "\r\n");
+        let mixed_crlf = lf.replacen('\n', "\r\n", 1);
+        let mixed_lf = crlf.replacen("\r\n", "\n", 1);
+        for (input, expected) in [
+            (lf, lf),
+            (&crlf, &crlf),
+            (&mixed_crlf, &crlf),
+            (&mixed_lf, lf),
+        ] {
+            assert_eq!(fmt(input), expected, "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn byte_order_mark_is_kept() {
+        assert_eq!(
+            fmt("\u{feff}module m;endmodule"),
+            "\u{feff}module m;endmodule\n"
+        );
+    }
+
+    #[test]
+    fn unparsable_source_is_located() {
+        for (src, message) in [
+            (
+                "module m;\n  wire a = ;\nendmodule\n",
+                "line 2, column 10: syntax error",
+            ),
+            (
+                "module m;\n  `FOO(a)\nendmodule\n",
+                "macro `FOO` is not defined in this file, so the file cannot be parsed",
+            ),
+        ] {
+            let error = format_source(src, &FormatOptions::default()).unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     #[test]

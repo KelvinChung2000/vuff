@@ -7,55 +7,79 @@
 //! tokens: module-body items and the implicit-begin body of
 //! `if` / `for` / `while` / `always*` / `initial` / `final`.
 
+use std::ops::Range;
+
 use vuff_sv_ast::{
-    DirectiveDetail, FunctionStatementOrNull, NodeEvent, Parsed, RefNode, Statement, StatementItem,
-    StatementOrNull, SyntaxTree, Token,
+    DirectiveDetail, DirectiveKind, FunctionStatementOrNull, NodeEvent, Parsed, RefNode, Statement,
+    StatementItem, StatementOrNull, SyntaxTree, Token,
 };
 
-/// `is_directive_start[i] == true` when token `i` is the first token of
-/// a surviving preprocessor directive line (`\`define`, `\`timescale`,
-/// `\`include`, …). The verbatim engine uses this to reset
-/// `in_statement` at the directive boundary so a chained sequence like
-/// `\`timescale 1 ns / 1 ps` followed by `\`define X 0` doesn't carry
-/// the prior continuation bump into the new directive.
-pub(crate) fn directive_start_mask(parsed: &Parsed, tokens: &[Token<'_>]) -> Vec<bool> {
-    let mut out = vec![false; tokens.len()];
-    if tokens.is_empty() {
-        return out;
-    }
-    let offsets: Vec<usize> = tokens.iter().map(|t| t.offset).collect();
-    for d in parsed.tree.directives() {
-        if d.original_path != parsed.original_path {
-            continue;
-        }
-        let Some(pp) = d.pp_range else {
-            continue;
+use crate::extent::TokenExtent;
+use crate::tokens::delimiters::is_closer;
+
+#[derive(Debug, Default)]
+pub(crate) struct DirectiveLines {
+    pub(crate) starts: Vec<bool>,
+    pub(crate) resumes: Vec<bool>,
+}
+
+pub(crate) fn place_directive_lines(
+    parsed: &Parsed,
+    tokens: &[Token<'_>],
+    closes_body: &[bool],
+    cst_depth: &mut [u32],
+) -> DirectiveLines {
+    let mut lines = DirectiveLines {
+        starts: vec![false; tokens.len()],
+        resumes: vec![false; tokens.len()],
+    };
+    let mut directives: Vec<Range<usize>> = parsed
+        .tree
+        .directives()
+        .iter()
+        .filter(|d| d.original_path == parsed.original_path && stays_in_token_stream(d.kind))
+        .filter_map(|d| d.pp_range.as_ref())
+        .map(|pp| {
+            tokens.partition_point(|t| t.offset < pp.begin)
+                ..tokens.partition_point(|t| t.offset < pp.end)
+        })
+        .filter(|range| !range.is_empty())
+        .collect();
+    directives.sort_by_key(|range| range.start);
+
+    for range in directives.into_iter().rev() {
+        let next = range.end;
+        let depth = if next == tokens.len() {
+            0
+        } else {
+            let leaves_body = closes_body[next] && !is_closer(tokens[next].text);
+            cst_depth[next] + u32::from(leaves_body)
         };
-        let idx = offsets.partition_point(|&o| o < pp.begin);
-        if idx < tokens.len() && tokens[idx].offset < pp.end {
-            out[idx] = true;
+        lines.starts[range.start] = true;
+        if next < tokens.len() {
+            lines.resumes[next] = true;
         }
+        cst_depth[range].fill(depth);
     }
-    out
+    lines
+}
+
+fn stays_in_token_stream(kind: DirectiveKind) -> bool {
+    !matches!(
+        kind,
+        DirectiveKind::IfdefChain | DirectiveKind::MacroUsage | DirectiveKind::PositionMacro
+    )
 }
 
 /// Number of `\`ifdef`/`\`ifndef`/etc. branch bodies enclosing each token.
 /// Used to indent active code one level deeper per enclosing chain so the
 /// chain's keyword can sit one level outside its body. Tokens outside any
 /// chain get `0`.
-pub(crate) fn chain_depth_map(parsed: &Parsed, tokens: &[Token<'_>]) -> Vec<u32> {
+pub(crate) fn chain_depth_map(parsed: &Parsed, extents: &[TokenExtent]) -> Vec<u32> {
     let intervals = collect_branch_body_intervals(parsed);
-    if intervals.is_empty() {
-        return vec![0u32; tokens.len()];
-    }
-    tokens
+    extents
         .iter()
-        .map(|t| {
-            let Some(orig) = parsed.origin_in_original(t.offset) else {
-                return 0;
-            };
-            chain_depth_at(&intervals, orig)
-        })
+        .map(|e| chain_depth_at(&intervals, e.original.begin))
         .collect()
 }
 

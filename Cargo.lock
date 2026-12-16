@@ -1745,30 +1745,26 @@ dependencies = [
  "sv-parser",
  "svlint",
  "vuff_config",
- "vuff_diagnostics",
  "vuff_linter",
  "vuff_server",
+ "vuff_sv_ast",
  "vuff_sv_formatter",
- "vuff_workspace",
 ]
 
 [[package]]
 name = "vuff_config"
 version = "0.0.1"
 dependencies = [
+ "regex",
  "serde",
  "tempfile",
  "thiserror 1.0.69",
  "toml 0.8.23",
- "vuff_diagnostics",
 ]
 
 [[package]]
 name = "vuff_diagnostics"
 version = "0.0.1"
-dependencies = [
- "thiserror 1.0.69",
-]
 
 [[package]]
 name = "vuff_formatter"
@@ -1801,6 +1797,7 @@ dependencies = [
  "tower-lsp",
  "vuff_config",
  "vuff_linter",
+ "vuff_sv_ast",
 ]
 
 [[package]]
@@ -1809,7 +1806,6 @@ version = "0.0.1"
 dependencies = [
  "sv-parser",
  "thiserror 1.0.69",
- "vuff_diagnostics",
 ]
 
 [[package]]
@@ -1820,7 +1816,6 @@ dependencies = [
  "thiserror 1.0.69",
  "toml 0.8.23",
  "vuff_config",
- "vuff_diagnostics",
  "vuff_formatter",
  "vuff_sv_ast",
 ]
@@ -1828,11 +1823,6 @@ dependencies = [
 [[package]]
 name = "vuff_workspace"
 version = "0.0.1"
-dependencies = [
- "ignore",
- "vuff_config",
- "vuff_diagnostics",
-]
 
 [[package]]
 name = "walkdir"

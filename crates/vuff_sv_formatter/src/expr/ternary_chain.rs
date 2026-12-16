@@ -48,12 +48,13 @@ pub(crate) fn build_ternary_chains(
     tokens: &[Token<'_>],
     source: &str,
 ) -> TernaryChainInfo {
-    let tok_idx = build_token_index(tokens);
     struct Frame {
         chain_id: usize,
         questions: Vec<usize>,
         multiline: bool,
     }
+
+    let tok_idx = build_token_index(tokens);
     let mut stack: Vec<Frame> = Vec::new();
     let mut next_chain_id: usize = 0;
     let mut by_q_tok: HashMap<usize, (usize, usize)> = HashMap::new();

@@ -22,8 +22,12 @@
 
 use vuff_sv_ast::{NodeEvent, RefNode, SyntaxTree, Token};
 
-pub(crate) fn statement_reset_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
+pub(crate) fn statement_reset_masks(
+    tree: &SyntaxTree,
+    tokens: &[Token<'_>],
+) -> (Vec<bool>, Vec<bool>) {
     let mut mask = vec![false; tokens.len()];
+    let mut closes_indented_body = vec![false; tokens.len()];
 
     // Each open block-scope node tracks: whether it's still expecting its
     // first Locate (the opener), and the most-recent Locate seen at the
@@ -52,6 +56,7 @@ pub(crate) fn statement_reset_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> V
                 pending_first.pop();
                 if let Some(Some(last_idx)) = last_seen_in_block.pop() {
                     mask[last_idx] = true;
+                    closes_indented_body[last_idx] = indents_body(&n);
                 }
             }
             NodeEvent::Enter(RefNode::Keyword(_)) => {
@@ -101,7 +106,7 @@ pub(crate) fn statement_reset_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> V
         }
     }
 
-    mask
+    (mask, closes_indented_body)
 }
 
 fn is_block_scope_node(node: &RefNode<'_>) -> bool {
@@ -127,6 +132,25 @@ fn is_block_scope_node(node: &RefNode<'_>) -> bool {
             | RefNode::CovergroupDeclaration(_)
             | RefNode::UdpDeclaration(_)
             | RefNode::ConfigDeclaration(_)
+            | RefNode::CaseStatementNormal(_)
+            | RefNode::CaseStatementMatches(_)
+            | RefNode::CaseStatementInside(_)
+            | RefNode::CaseGenerateConstruct(_)
+    )
+}
+
+fn indents_body(node: &RefNode<'_>) -> bool {
+    matches!(
+        node,
+        RefNode::SeqBlock(_)
+            | RefNode::ParBlock(_)
+            | RefNode::GenerateBlockMultiple(_)
+            | RefNode::ModuleDeclarationAnsi(_)
+            | RefNode::ModuleDeclarationNonansi(_)
+            | RefNode::PackageDeclaration(_)
+            | RefNode::FunctionDeclaration(_)
+            | RefNode::TaskDeclaration(_)
+            | RefNode::GenerateRegion(_)
             | RefNode::CaseStatementNormal(_)
             | RefNode::CaseStatementMatches(_)
             | RefNode::CaseStatementInside(_)

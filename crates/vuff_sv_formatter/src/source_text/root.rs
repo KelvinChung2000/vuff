@@ -6,7 +6,7 @@
 use crate::context::{FormatCtx, Formatter};
 use crate::format_ext::Format;
 use crate::module::{find_module_spans, ModuleDeclarationRule, ModuleSpan};
-use crate::tokens::trivia::{emit_trivia_slice, ensure_trailing_newline, SliceMode};
+use crate::tokens::trivia::{emit_trivia_slice, ensure_trailing_newline, SliceLayout};
 use crate::verbatim::format_token_range;
 
 pub(crate) struct SourceTextRoot;
@@ -21,10 +21,10 @@ impl Format for SourceTextRoot {
                 f,
                 &ctx.trivia.slices[0],
                 0,
-                0,
-                SliceMode::Standalone {
+                SliceLayout {
                     is_leading: true,
                     tail_depth: 0,
+                    tail_break: false,
                 },
             );
             ensure_trailing_newline(&mut f.out);
@@ -39,10 +39,10 @@ impl Format for SourceTextRoot {
             f,
             &ctx.trivia.slices[n],
             0,
-            0,
-            SliceMode::Standalone {
+            SliceLayout {
                 is_leading: false,
                 tail_depth: 0,
+                tail_break: false,
             },
         );
 
@@ -71,10 +71,10 @@ fn dispatch(ctx: &FormatCtx<'_>, f: &mut Formatter, spans: &[ModuleSpan], n: usi
                 f,
                 &ctx.trivia.slices[span.start],
                 0,
-                0,
-                SliceMode::Standalone {
+                SliceLayout {
                     is_leading: f.out.is_empty(),
                     tail_depth: 0,
+                    tail_break: false,
                 },
             );
         }

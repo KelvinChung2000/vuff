@@ -17,10 +17,10 @@ pub(crate) fn wants_allman_break(
     opts: &FormatOptions,
     t_text: &str,
     between: &str,
-    prev_text: Option<&str>,
+    has_previous: bool,
 ) -> bool {
     matches!(opts.begin_style, BeginStyle::Allman)
         && t_text == "begin"
         && !between.contains('\n')
-        && prev_text.is_some()
+        && has_previous
 }

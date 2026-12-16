@@ -20,7 +20,7 @@
 /// body-items of which blocks, so no hand-maintained keyword list is
 /// needed. This table is now only the four paired bracket punctuators.
 pub(crate) fn is_opener(t: &str) -> bool {
-    matches!(t, "(" | "[" | "{" | "(*")
+    matches!(t, "(" | "[" | "{" | "'{" | "(*")
 }
 
 /// Bracket closers. Keyword closers (`end`, `endcase`, `join*`, …) are

@@ -88,23 +88,3 @@ fn to_span(
         is_multiline,
     })
 }
-
-/// Build the `Vec<bool>` indexed by token position that `verbatim` uses to
-/// decide where to force a hard break. This is the compatibility shim that
-/// keeps verbatim's `force_nl_before` mechanism working until per-span
-/// dispatch lands.
-pub(crate) fn force_nl_before_mask(spans: &[AttributeSpan], n_tokens: usize) -> Vec<bool> {
-    let mut mask = vec![false; n_tokens];
-    for span in spans {
-        if !span.is_multiline {
-            continue;
-        }
-        // First content token after `(*` — or `*)` itself if the attribute
-        // is empty (which still gives the expected `(*\n*)` layout).
-        if span.start < span.end {
-            mask[span.start + 1] = true;
-        }
-        mask[span.end] = true;
-    }
-    mask
-}

@@ -24,8 +24,6 @@ vuff_formatter = { path = "crates/vuff_formatter" }
 vuff_sv_ast = { path = "crates/vuff_sv_ast" }
 vuff_sv_formatter = { path = "crates/vuff_sv_formatter" }
 vuff_config = { path = "crates/vuff_config" }
-vuff_diagnostics = { path = "crates/vuff_diagnostics" }
-vuff_workspace = { path = "crates/vuff_workspace" }
 vuff_linter = { path = "crates/vuff_linter" }
 vuff_server = { path = "crates/vuff_server" }
 
@@ -36,10 +34,10 @@ toml = "0.8"
 thiserror = "1"
 anyhow = "1"
 ignore = "0.4"
+regex = "1"
 svlint = "0.9.5"
 enquote = "1"
 log = "0.4"
-serde_json = "1"
 simplelog = "0.12"
 tower-lsp = "0.20"
 tokio = { version = "1.6", features = ["io-std", "rt"] }

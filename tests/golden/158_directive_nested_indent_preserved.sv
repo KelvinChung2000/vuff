@@ -9,11 +9,11 @@ module m;
 endmodule
 // expected -----
 module m;
-`ifdef A
-  `ifdef B
-    `define X 1
-  `else
-    `define X 0
+  `ifdef A
+    `ifdef B
+      `define X 1
+    `else
+      `define X 0
+    `endif
   `endif
-`endif
 endmodule

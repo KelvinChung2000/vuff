@@ -10,10 +10,9 @@
 //!   the node.
 //! * **Multi-predicate** (`ConditionalStatement`): sv-parser flattens
 //!   `else if` chains into a `Vec<(else, if, Paren, stmt)>` on a single
-//!   node, so the node contains N parenthesized predicates. We track a
-//!   stack of most-recent `(` tokens and mark the top of stack whenever a
-//!   `CondPredicate` child enters — this works uniformly for the leading
-//!   `if` and every `else if`.
+//!   node, so the node contains N parenthesized predicates. Each
+//!   `CondPredicate` marks the innermost open `(` when `if` precedes it.
+//!   The condition of a ternary is a `CondPredicate` too.
 
 use vuff_sv_ast::{NodeEvent, RefNode, SyntaxTree, Token};
 
@@ -54,7 +53,7 @@ pub(crate) fn control_header_paren_mask(tree: &SyntaxTree, tokens: &[Token<'_>])
             }
             NodeEvent::Enter(ref node) if marks_cond_predicate(node) => {
                 if let Some(&idx) = paren_stack.last() {
-                    mask[idx] = true;
+                    mask[idx] |= idx > 0 && tokens[idx - 1].text == "if";
                 }
             }
             _ => {}

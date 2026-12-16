@@ -6,10 +6,9 @@
 //! and the preprocessed text so the formatter can extract inter-token
 //! trivia consistently with the offsets.
 //!
-//! For sources without `` `include`` / `` `define`` / conditional compile
-//! directives, the preprocessed text is (nearly) identical to the input.
-//! For sources that do use them, we format the *post-preprocess* view,
-//! which is what sv-parser considers the source-of-truth.
+//! [`Parsed::original`] keeps the caller's text, and [`DirectiveSpan`]
+//! links the two, so conditional branches and macro calls can be printed
+//! as written. `` `include `` directives are never expanded.
 
 pub use sv_parser::{
     ConditionalExpression, DirectiveDetail, DirectiveKind, DirectiveSpan, FunctionStatementOrNull,
@@ -24,10 +23,36 @@ use sv_parser::{parse_sv_pp, preprocess_str, Defines};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
-    #[error("sv-parser preprocess: {0}")]
-    Preprocess(String),
-    #[error("sv-parser parse: {0}")]
-    Parse(String),
+    #[error("line {line}, column {column}: syntax error")]
+    Syntax { line: usize, column: usize },
+    #[error("syntax error; the parser reported no position")]
+    UnlocatedSyntax,
+    #[error("macro `{0}` is not defined in this file, so the file cannot be parsed")]
+    UndefinedMacro(String),
+    #[error(transparent)]
+    Parser(sv_parser::Error),
+}
+
+impl ParseError {
+    /// Describe a parser error for `source`, the text of `path`.
+    #[must_use]
+    pub fn new(error: sv_parser::Error, source: &str, path: &Path) -> Self {
+        match error {
+            sv_parser::Error::DefineNotFound(name) => Self::UndefinedMacro(name),
+            sv_parser::Error::Parse(Some((failed_path, offset))) if failed_path == path => {
+                let (line, column) = source
+                    .char_indices()
+                    .take_while(|&(position, _)| position < offset)
+                    .fold((1, 1), |(line, column), (_, c)| match c {
+                        '\n' => (line + 1, 1),
+                        _ => (line, column + 1),
+                    });
+                Self::Syntax { line, column }
+            }
+            sv_parser::Error::Parse(None) => Self::UnlocatedSyntax,
+            error => Self::Parser(error),
+        }
+    }
 }
 
 /// The result of parsing — tree plus the preprocessed source used as the
@@ -61,14 +86,28 @@ impl Parsed {
     }
 }
 
+/// Parse `source` without reading any other file. An `` `include ``
+/// directive stays in [`Parsed::text`] as written.
 pub fn parse(source: &str, path: &Path) -> Result<Parsed, ParseError> {
-    let includes: Vec<&Path> = Vec::new();
-    let defines: Defines = std::collections::HashMap::new();
-    let (pp, defines_out) = preprocess_str(source, path, &defines, &includes, false, false, 0, 0)
-        .map_err(|e| ParseError::Preprocess(format!("{e:?}")))?;
+    const IGNORE_INCLUDE: bool = true;
+    const STRIP_COMMENTS: bool = false;
+    const ALLOW_INCOMPLETE: bool = false;
+
+    let include_paths: &[&Path] = &[];
+    let (pp, defines) = preprocess_str(
+        source,
+        path,
+        &Defines::new(),
+        include_paths,
+        IGNORE_INCLUDE,
+        STRIP_COMMENTS,
+        0,
+        0,
+    )
+    .map_err(|error| ParseError::new(error, source, path))?;
     let text = pp.text().to_owned();
-    let (tree, _) =
-        parse_sv_pp(pp, defines_out, false).map_err(|e| ParseError::Parse(format!("{e:?}")))?;
+    let (tree, _) = parse_sv_pp(pp, defines, ALLOW_INCOMPLETE)
+        .map_err(|error| ParseError::new(error, source, path))?;
     Ok(Parsed {
         tree,
         text,

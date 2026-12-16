@@ -60,8 +60,8 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 |---|---|---|---|---|
 | A.1.1 library text | `LibraryText` | skip-v0.1 | — | — |
 | A.1.2 source text | `SourceText`, `Description` | done | `source_text/root.rs` | 01, 02, 30, 31, 32, 34, 35 |
-| A.1.3 module parameters | `ParameterPortList`, `ParameterDeclaration` | done | `list/param_port_list.rs` | 13, 42, 130, 131, 132 |
-| A.1.3 module ports | `ListOfPorts`, `ListOfPortDeclarations`, `NonansiPortDeclaration`, `AnsiPortDeclaration` | done | `list/port_paren.rs`, `list/port_align.rs`, `list/port_align_render.rs` | 12, 40, 41, 42, 43, 87, 88, 89, 90, 91 |
+| A.1.3 module parameters | `ParameterPortList`, `ParameterDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs` | 13, 42, 130, 131, 132, 171 |
+| A.1.3 module ports | `ListOfPorts`, `ListOfPortDeclarations`, `NonansiPortDeclaration`, `AnsiPortDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs`, `list/port_columns.rs` | 12, 40, 41, 42, 43, 87, 88, 89, 90, 91, 170, 173 |
 | A.1.4 module items | `ModuleItem`, `ModuleOrGenerateItem` | done | (pass-through tokens) | 116, 117 |
 | A.1.4 module declaration | `ModuleDeclarationAnsi`, `ModuleDeclarationNonansi` | done | `module/module_declaration.rs` | 01, 02, 03, 04, 30, 31, 32, 33, 34, 35 |
 | A.1.5 interface declaration | `InterfaceDeclaration*` | skip-v0.1 | — | — |
@@ -77,7 +77,7 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | Production | Node | Status | Owner | Goldens |
 |---|---|---|---|---|
 | A.2.1.1 module parameter | `LocalParameterDeclaration`, `ParameterDeclaration` | done | (pass-through tokens) | 13, 115 |
-| A.2.1.2 port declarations | `InputDeclaration`, `OutputDeclaration`, `InoutDeclaration`, `RefDeclaration` | done | `list/port_align.rs` | 12, 40, 41, 42, 43 |
+| A.2.1.2 port declarations | `InputDeclaration`, `OutputDeclaration`, `InoutDeclaration`, `RefDeclaration` | done | `list/port_columns.rs` | 12, 40, 41, 42, 43, 170 |
 | A.2.1.3 type declarations | `TypeDeclaration` | done | (pass-through tokens) | 104 |
 | A.2.1.3 net-type declaration | `NetTypeDeclaration` | skip-v0.1 | — | — |
 | A.2.2 net & variable types | `NetDeclaration`, `DataDeclaration` | done | (pass-through tokens) | 100, 101, 102, 103, 104, 105 |
@@ -97,8 +97,8 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | Production | Node | Status | Owner | Goldens |
 |---|---|---|---|---|
 | A.3 primitive instances | gate-level primitives | done | (pass-through tokens) | 114 |
-| A.4.1 module instantiation | `ModuleInstantiation`, `HierarchicalInstance`, `NamedPortConnection`, `OrderedPortConnection` | done | `list/instance_paren.rs`, `list/param_assign.rs`, `list/inst_port_list.rs` | 24 (xfail), 116, 117, 118, 143, 144, 145, 146 |
-| A.4.1 parameter override | `NamedParameterAssignment`, `OrderedParameterAssignment` | done | `list/param_assign.rs` | 117 |
+| A.4.1 module instantiation | `ModuleInstantiation`, `HierarchicalInstance`, `NamedPortConnection`, `OrderedPortConnection` | done | `list/openers.rs`, `list/line_breaks.rs` | 24, 116, 117, 118, 143, 144, 145, 146, 172, 173 |
+| A.4.1 parameter override | `NamedParameterAssignment`, `OrderedParameterAssignment` | done | `list/openers.rs` | 117 |
 | A.4.2 generate | `GenerateRegion`, `LoopGenerateConstruct`, `IfGenerateConstruct` | done | `tokens/delimiters.rs`, `indent_map.rs` | 11, 123, 124, 125, 126 |
 | A.4.2 case-generate | `CaseGenerateConstruct` | done | `indent_map.rs`, `stmt/reset_mask.rs` | 140 |
 | A.5 UDP | `UdpDeclaration` | skip-v0.1 | — | — |
@@ -113,7 +113,7 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | A.6.2 procedural assignments | `BlockingAssignment`, `NonblockingAssignment`, `ProceduralContinuousAssignment` | done | `stmt/boundaries.rs` | 10, 11, 16, 51 |
 | A.6.3 parallel/sequential blocks | `SeqBlock`, `ParBlock` | done | `indent_map.rs`, `stmt/seq_block.rs` | 08, 09, 44, 45, 46, 47, 53 |
 | A.6.4 statements | `StatementOrNull`, `Statement` | done | `stmt/boundaries.rs`, `indent_map.rs` | all |
-| A.6.5 timing control | `DelayControl`, `EventControl`, `CycleDelay` | done | (pass-through tokens) | 10, 136 |
+| A.6.5 timing control | `DelayControl`, `EventControl`, `CycleDelay` | done | `expr/prefix_operator.rs` (`@(*)`) | 10, 136, 165 |
 | A.6.6 conditional | `ConditionalStatement`, `UniquePriority`, `CondPredicate` | done | `indent_map.rs` | 16, 51, 54 |
 | A.6.7 case | `CaseStatementNormal`, `CaseStatementInside`, `CaseStatementMatches`, `CaseItemNondefault`, `CaseItemDefault` | done | `indent_map.rs` | 11, 29, 48, 53 |
 | A.6.8 patterns | `PatternAny`, `PatternIdentifier`, `PatternConcat` | skip-v0.1 | — | — |
@@ -130,13 +130,13 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | A.8.1 concatenation | `Concatenation`, `MultipleConcatenation` | done | (pass-through tokens) | 110 |
 | A.8.1 streaming concatenation | `StreamingConcatenation` | done | `expr/streaming.rs` | 142 |
 | A.8.2 subroutine calls | `SystemTfCall`, `TfCall`, `MethodCall` | done | (pass-through tokens) | 106, 107, 108, 109 |
-| A.8.3 expressions | `Expression`, `BinaryExpression`, `UnaryExpression`, `IncOrDecExpression` | done | `tokens/spacing.rs`, `expr/binary.rs`, `expr/unary.rs` | 01, 07, 137, 138, 139 |
+| A.8.3 expressions | `Expression`, `BinaryExpression`, `UnaryExpression`, `IncOrDecExpression` | done | `tokens/spacing.rs`, `expr/prefix_operator.rs` | 01, 07, 137, 138, 139, 165 |
 | A.8.3 conditional expression | `ConditionalExpression` | done | `expr/conditional.rs` | 26, 27, 28, 48, 49, 50 |
 | A.8.3 inside expression | `InsideExpression` | done | (pass-through tokens) | 113 |
 | A.8.4 primaries | `Primary`, `PrimaryLiteral` | done | (pass-through tokens) | 111 |
 | A.8.4 empty queue | `EmptyQueue` | done | (pass-through tokens) | 141 |
 | A.8.5 expression left-side | `VariableLvalue`, `NetLvalue` | done | (pass-through tokens) | 110 |
-| A.8.6 operators | `UnaryOperator`, `BinaryOperator`, `IncOrDecOperator` | done | `tokens/spacing.rs` | 01, 137, 138, 139 |
+| A.8.6 operators | `UnaryOperator`, `BinaryOperator`, `IncOrDecOperator` | done | `tokens/spacing.rs`, `expr/prefix_operator.rs` | 01, 137, 138, 139, 165 |
 | A.8.7 numbers | `IntegralNumber`, `RealNumber`, `DecimalNumber` | done | (pass-through tokens) | 01 |
 | A.8.8 strings | `StringLiteral` | done | (pass-through tokens) | — |
 
@@ -145,8 +145,8 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | Production | Node | Status | Owner | Goldens |
 |---|---|---|---|---|
 | A.9.1 attributes | `AttributeInstance`, `AttrSpec` | done | `attribute/spans.rs` | 18, 19, 20, 22, 23, 24, 25, 36, 37, 38, 39 |
-| A.9.2 comments | `Comment` | done | `tokens/trivia.rs` | 14, 15, 127, 128, 129 |
-| A.9.3 identifiers | `Identifier`, `HierarchicalIdentifier`, `EscapedIdentifier` | done | (pass-through tokens) | — |
+| A.9.2 comments | `Comment` | done | `trivia.rs`, `tokens/trivia.rs` | 14, 15, 127, 128, 129, 163, 166, 167 |
+| A.9.3 identifiers | `Identifier`, `HierarchicalIdentifier`, `EscapedIdentifier` | done | `tokens/spacing.rs` | 164 |
 
 ## Whitespace & layout policies (cross-cutting)
 
@@ -161,16 +161,20 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | `begin_style = k_and_r` | done | `stmt/seq_block.rs` | 08, 44, 45, 46 |
 | `begin_style = allman` | done | `stmt/seq_block.rs` | 09, 47 |
 | Block label `: name` suppresses continuation indent | done | `verbatim.rs` (label_pending) | 44, 45, 47 |
-| Port list one-per-line layout (newline-triggered) | done | `list/port_align_render.rs`, `list/param_port_list.rs` | 13, 130, 131, 132 |
-| Space before port-list `(` | done | `list/port_paren.rs` | 12, 40, 41, 42 |
-| Newline-triggered wrap — instantiation port lists | done | `list/inst_port_list.rs` | 143, 144, 145, 146, 147 |
-| Newline-triggered wrap — generic delimited groups (`(…)`/`{…}`/`[…]`) | done | `list/wrap_mask.rs`, `verbatim.rs` | 148, 149, 150, 151 |
+| Port list one-per-line layout (newline-triggered) | done | `list/line_breaks.rs`, `list/port_columns.rs` | 13, 130, 131, 132, 170, 171, 173, 175 |
+| Space before port-list `(` | done | `list/openers.rs`, `gap.rs` | 12, 40, 41, 42 |
+| Newline-triggered wrap — instantiation port lists | done | `list/wrap_mask.rs`, `list/line_breaks.rs` | 143, 144, 145, 146, 147, 166, 172 |
+| Newline-triggered wrap — generic delimited groups (`(…)`/`{…}`/`[…]`) | done | `list/wrap_mask.rs`, `verbatim.rs` | 148, 149, 150, 151, 169 |
 | Auto-wrap on line-width overflow | skip-v0.1 | by design — formatter never wraps unless user inserts a newline; long lines are the user's responsibility | — |
 | Statement continuation indent | done | `stmt/boundaries.rs`, `indent_map.rs` | all |
 | Implicit-begin body indent (if/for/while/always without begin) | done | `indent_map.rs` | 51, 52, 54 |
 | Ternary multi-line layout | done | `expr/conditional.rs` | 26, 27, 49, 50 |
 | Multi-line attribute layout | done | `attribute/spans.rs` | 22, 25, 39 |
-| Comment attachment (leading / trailing / dangling) | done | `tokens/trivia.rs` | 14, 15 |
+| Comment attachment (leading / trailing / dangling) | done | `tokens/trivia.rs`, `verbatim.rs` | 14, 15, 163, 167 |
+| Conditional directives indent as blocks | done | `trivia.rs`, `context.rs` | 92, 93, 94, 95, 152, 157, 158, 159, 168 |
+| Other directives indent with the following code | done | `indent_map.rs` | 160, 161 |
+| Macro calls stay as written | done | `expr/macro_calls.rs` | 156, 159, 162 |
+| Line ending follows the first line | done | `lib.rs` | — |
 
 ## Out of scope for v0.1 (explicit)
 

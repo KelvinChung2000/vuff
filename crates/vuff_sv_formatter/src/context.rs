@@ -15,23 +15,23 @@ use vuff_config::{FormatOptions, IndentStyle};
 use vuff_formatter::{FormatElement, PrintOptions};
 use vuff_sv_ast::{Parsed, SyntaxTree, Token};
 
-use crate::attribute::spans::{find_attribute_spans, AttributeSpan};
+use crate::attribute::spans::find_attribute_spans;
 use crate::expr::{
-    apostrophe_brace_mask, build_macro_calls, build_ternary_chains, call_open_paren_mask,
-    concat_brace_masks, select_open_bracket_mask, streaming_concat_mask, ternary_colon_mask,
+    apostrophe_brace_mask, build_ternary_chains, call_open_paren_mask, concat_brace_masks,
+    prefix_operator_mask, select_open_bracket_mask, streaming_concat_mask, ternary_colon_mask,
     MacroCallInfo, TernaryChainInfo,
 };
-use crate::indent_map::{chain_depth_map, cst_depth_map, directive_start_mask};
-use crate::list::inst_port_list::{collect_inst_port_lists, InstPortList};
-use crate::list::param_port_list::{collect_param_port_lists, ParamPortList};
-use crate::list::port_align::{collect_port_lists, PortList};
-use crate::list::wrap_mask::wrap_delimiter_masks;
-use crate::list::{
-    force_space_before_instance_paren_mask, force_space_before_port_paren_mask,
-    param_assign_pound_mask,
+use crate::extent::TokenExtent;
+use crate::indent_map::{chain_depth_map, cst_depth_map, place_directive_lines, DirectiveLines};
+use crate::list::line_breaks::{list_layout, ListLayout};
+use crate::list::openers::{
+    ansi_port_list_paren_mask, instance_paren_mask, parameter_port_list_paren_mask,
+    parameter_value_pound_mask, port_list_paren_mask,
 };
-use crate::stmt::{control_header_paren_mask, statement_boundary_mask, statement_reset_mask};
-use crate::trivia::TriviaMap;
+use crate::list::port_columns::port_column_gaps;
+use crate::list::wrap_mask::{wrap_delimiter_masks, WrapMasks};
+use crate::stmt::{control_header_paren_mask, statement_boundary_mask, statement_reset_masks};
+use crate::trivia::{ChainPosition, TriviaMap};
 
 /// Reverse index from a token's preprocessed-source byte offset to its
 /// position in the flat token list. The CST visitor surfaces every
@@ -53,10 +53,10 @@ pub(crate) fn build_token_index(tokens: &[Token<'_>]) -> TokenIndex {
 /// `format_token_range` call; we now compute them once per file and
 /// share via [`FormatCtx`]. The verbatim engine is the only consumer.
 pub(crate) struct FormatCtxMasks {
-    pub(crate) attr_spans: Vec<AttributeSpan>,
     pub(crate) port_paren: Vec<bool>,
     pub(crate) instance_paren: Vec<bool>,
     pub(crate) param_pound: Vec<bool>,
+    pub(crate) parameter_list_paren: Vec<bool>,
     pub(crate) is_ternary_colon: Vec<bool>,
     pub(crate) concat_open: Vec<bool>,
     pub(crate) concat_close: Vec<bool>,
@@ -65,69 +65,75 @@ pub(crate) struct FormatCtxMasks {
     pub(crate) control_paren: Vec<bool>,
     pub(crate) select_bracket: Vec<bool>,
     pub(crate) call_paren: Vec<bool>,
+    pub(crate) prefix_operator: Vec<bool>,
     pub(crate) in_streaming: Vec<bool>,
     pub(crate) is_stmt_boundary: Vec<bool>,
     pub(crate) is_stmt_reset: Vec<bool>,
+    pub(crate) closes_indented_body: Vec<bool>,
     pub(crate) cst_depth: Vec<u32>,
     /// Per-token count of `\`ifdef` branch bodies that enclose the
     /// token's original-source position. Bumps active code one level
     /// per enclosing chain so the keyword sits at the chain's outer
     /// scope.
     pub(crate) chain_depth: Vec<u32>,
-    /// `true` at each token index that begins a surviving preprocessor
-    /// directive (`\`define`, `\`timescale`, `\`include`, …). Used to
-    /// reset the in-statement continuation bump.
-    pub(crate) directive_start: Vec<bool>,
-    pub(crate) inst_port_lists: Vec<InstPortList>,
-    pub(crate) param_port_lists: Vec<ParamPortList>,
-    pub(crate) port_lists: Vec<PortList>,
-    pub(crate) wrap_open: Vec<bool>,
-    pub(crate) wrap_close: Vec<bool>,
+    pub(crate) directive_lines: DirectiveLines,
+    pub(crate) wrap: WrapMasks,
+    pub(crate) list_layout: ListLayout,
     pub(crate) ternary_chains: TernaryChainInfo,
     pub(crate) macro_calls: MacroCallInfo,
 }
 
 impl FormatCtxMasks {
-    pub(crate) fn build(parsed: &Parsed, tokens: &[Token<'_>]) -> Self {
+    pub(crate) fn build(
+        parsed: &Parsed,
+        tokens: &[Token<'_>],
+        extents: &[TokenExtent],
+        trivia: &TriviaMap,
+        macro_calls: MacroCallInfo,
+    ) -> Self {
         let tree = &parsed.tree;
         let source = &parsed.text;
+        let original = &parsed.original;
         let attr_spans = find_attribute_spans(tree, source, tokens);
-        let port_paren = force_space_before_port_paren_mask(tree, tokens);
-        let instance_paren = force_space_before_instance_paren_mask(tree, tokens);
-        let param_pound = param_assign_pound_mask(tree, tokens);
+        let port_paren = port_list_paren_mask(tree, tokens);
+        let instance_paren = instance_paren_mask(tree, tokens);
+        let param_pound = parameter_value_pound_mask(tree, tokens);
+        let parameter_list_paren = parameter_port_list_paren_mask(tree, tokens);
         let is_ternary_colon = ternary_colon_mask(tree, tokens);
         let (concat_open, concat_close, concat_before_open) = concat_brace_masks(tree, tokens);
         let apostrophe_brace = apostrophe_brace_mask(tree, tokens);
         let control_paren = control_header_paren_mask(tree, tokens);
         let select_bracket = select_open_bracket_mask(tree, tokens);
         let call_paren = call_open_paren_mask(tree, tokens);
+        let prefix_operator = prefix_operator_mask(tree, tokens);
         let in_streaming = streaming_concat_mask(tree, tokens);
         let is_stmt_boundary = statement_boundary_mask(tree, tokens);
-        let is_stmt_reset = statement_reset_mask(tree, tokens);
-        let cst_depth = cst_depth_map(tree, tokens);
-        let chain_depth = chain_depth_map(parsed, tokens);
-        let directive_start = directive_start_mask(parsed, tokens);
-        let inst_port_lists = collect_inst_port_lists(tree, tokens, source);
-        let param_port_lists = collect_param_port_lists(tree, tokens, source);
-        let port_lists = collect_port_lists(tree, tokens, source);
-        let mut excluded: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for l in &inst_port_lists {
-            excluded.insert(l.paren_open);
-        }
-        for l in &param_port_lists {
-            excluded.insert(l.paren_open);
-        }
-        for l in &port_lists {
-            excluded.insert(l.paren_open);
-        }
-        let (wrap_open, wrap_close) = wrap_delimiter_masks(tokens, source, &excluded);
+        let (is_stmt_reset, closes_indented_body) = statement_reset_masks(tree, tokens);
+        let mut cst_depth = cst_depth_map(tree, tokens);
+        let chain_depth = chain_depth_map(parsed, extents);
+        let directive_lines =
+            place_directive_lines(parsed, tokens, &closes_indented_body, &mut cst_depth);
+        let row_list_open: Vec<bool> = ansi_port_list_paren_mask(tree, tokens)
+            .into_iter()
+            .zip(&instance_paren)
+            .zip(&parameter_list_paren)
+            .map(|((ports, connections), parameters)| ports || *connections || *parameters)
+            .collect();
+        let wrap = wrap_delimiter_masks(tokens, original, extents, trivia, &row_list_open);
+        let list_layout = list_layout(
+            tokens,
+            trivia,
+            &macro_calls,
+            &attr_spans,
+            &row_list_open,
+            &wrap,
+        );
         let ternary_chains = build_ternary_chains(tree, tokens, source);
-        let macro_calls = build_macro_calls(parsed, tokens);
         Self {
-            attr_spans,
             port_paren,
             instance_paren,
             param_pound,
+            parameter_list_paren,
             is_ternary_colon,
             concat_open,
             concat_close,
@@ -136,34 +142,32 @@ impl FormatCtxMasks {
             control_paren,
             select_bracket,
             call_paren,
+            prefix_operator,
             in_streaming,
             is_stmt_boundary,
             is_stmt_reset,
+            closes_indented_body,
             cst_depth,
             chain_depth,
-            directive_start,
-            inst_port_lists,
-            param_port_lists,
-            port_lists,
-            wrap_open,
-            wrap_close,
+            directive_lines,
+            wrap,
+            list_layout,
             ternary_chains,
             macro_calls,
         }
     }
 }
 
-/// Read-only state shared by every formatter rule. Cheap to pass by
-/// reference; does not own any of its pointees.
+/// Read-only state shared by every formatter rule.
 pub(crate) struct FormatCtx<'a> {
     pub(crate) opts: &'a FormatOptions,
     pub(crate) source: &'a str,
     pub(crate) tokens: &'a [Token<'a>],
-    #[allow(dead_code)] // wired for future per-node dispatch (step 3+)
+    pub(crate) extents: &'a [TokenExtent],
     pub(crate) tree: &'a SyntaxTree,
     pub(crate) trivia: &'a TriviaMap,
-    pub(crate) parsed: &'a Parsed,
     pub(crate) masks: &'a FormatCtxMasks,
+    pub(crate) column_gaps: Vec<Option<usize>>,
 }
 
 impl<'a> FormatCtx<'a> {
@@ -171,18 +175,22 @@ impl<'a> FormatCtx<'a> {
         opts: &'a FormatOptions,
         parsed: &'a Parsed,
         tokens: &'a [Token<'a>],
+        extents: &'a [TokenExtent],
         trivia: &'a TriviaMap,
         masks: &'a FormatCtxMasks,
     ) -> Self {
-        Self {
+        let mut ctx = Self {
             opts,
             source: &parsed.text,
             tokens,
+            extents,
             tree: &parsed.tree,
             trivia,
-            parsed,
             masks,
-        }
+            column_gaps: Vec::new(),
+        };
+        ctx.column_gaps = port_column_gaps(&ctx);
+        ctx
     }
 }
 
@@ -198,6 +206,8 @@ pub(crate) struct Formatter {
     /// indentation by one level until the terminator (`;`, `begin`, …).
     pub(crate) in_statement: bool,
     pub(crate) out: Vec<FormatElement>,
+    pub(crate) open_chains: Vec<u32>,
+    insertions: Vec<usize>,
     /// Best-effort tracker of the current visual column. Used by rules
     /// that need to align tokens (e.g. multi-line ternary `?`). Updated
     /// alongside every `push_*`. The pretty-printer in `vuff_formatter`
@@ -214,6 +224,8 @@ impl Formatter {
             depth: 0,
             in_statement: false,
             out: Vec::with_capacity(expected_capacity),
+            open_chains: Vec::new(),
+            insertions: Vec::new(),
             col: 0,
         }
     }
@@ -222,6 +234,34 @@ impl Formatter {
         let s = s.into();
         self.col += u32::try_from(s.chars().count()).unwrap_or(u32::MAX);
         self.out.push(FormatElement::Text(Cow::Owned(s)));
+    }
+
+    pub(crate) fn chain_keyword_depth(&mut self, position: ChainPosition, depth: u32) -> u32 {
+        match position {
+            ChainPosition::Opens => {
+                self.open_chains.push(depth);
+                depth
+            }
+            ChainPosition::Continues => self.open_chains.last().copied().unwrap_or(depth),
+            ChainPosition::Closes => self.open_chains.pop().unwrap_or(depth),
+        }
+    }
+
+    pub(crate) fn push_insertion(&mut self, s: &'static str) {
+        self.insertions.push(self.out.len());
+        self.push_static(s);
+    }
+
+    pub(crate) fn without_insertions(&self) -> Cow<'_, [FormatElement]> {
+        if self.insertions.is_empty() {
+            return Cow::Borrowed(&self.out);
+        }
+        self.out
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.insertions.contains(i))
+            .map(|(_, element)| element.clone())
+            .collect()
     }
 
     pub(crate) fn push_static(&mut self, s: &'static str) {
