@@ -129,6 +129,8 @@ Lint files:
 vuff lint rtl/
 ```
 
+`vuff lint` looks for an `` `include `` file in the directory of the linted file.
+
 Show resolved configuration:
 
 ```sh

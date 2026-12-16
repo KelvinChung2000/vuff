@@ -1744,6 +1744,7 @@ dependencies = [
  "similar",
  "sv-parser",
  "svlint",
+ "tempfile",
  "vuff_config",
  "vuff_linter",
  "vuff_server",
