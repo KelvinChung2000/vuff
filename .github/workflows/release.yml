@@ -29,7 +29,6 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
-            cross: true
           - target: x86_64-apple-darwin
             os: macos-26-intel
           - target: aarch64-apple-darwin
@@ -40,23 +39,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Build binary and wheel
+        uses: PyO3/maturin-action@v1
         with:
-          targets: ${{ matrix.target }}
-
-      - name: Install cross
-        if: matrix.cross
-        run: cargo install cross --locked --version 0.2.5
-
-      - name: Build
-        shell: bash
-        run: |
-          if [[ "${{ matrix.cross }}" == "true" ]]; then
-            cross build --release --locked --target ${{ matrix.target }} -p vuff
-          else
-            cargo build --release --locked --target ${{ matrix.target }} -p vuff
-          fi
+          target: ${{ matrix.target }}
+          manylinux: '2014'
+          rust-toolchain: stable
+          args: --release --locked --out wheels
 
       - name: Resolve tag label
         id: tag
@@ -75,13 +64,14 @@ jobs:
           target="${{ matrix.target }}"
           name="vuff-${tag}-${target}"
           mkdir -p dist
+          cp LICENSE crates/vuff_server/SVLS_LICENSE dist/
           if [[ "${target}" == *windows* ]]; then
             cp "target/${target}/release/vuff.exe" "dist/"
-            (cd dist && 7z a "${name}.zip" vuff.exe >/dev/null && rm vuff.exe)
+            (cd dist && 7z a "${name}.zip" vuff.exe LICENSE SVLS_LICENSE >/dev/null && rm vuff.exe LICENSE SVLS_LICENSE)
             archive="${name}.zip"
           else
             cp "target/${target}/release/vuff" "dist/"
-            (cd dist && tar czf "${name}.tar.gz" vuff && rm vuff)
+            (cd dist && tar czf "${name}.tar.gz" vuff LICENSE SVLS_LICENSE && rm vuff LICENSE SVLS_LICENSE)
             archive="${name}.tar.gz"
           fi
           (
@@ -94,11 +84,18 @@ jobs:
           )
           echo "archive=${archive}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload artifact
+      - name: Upload archive
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
+          name: archive-${{ matrix.target }}
           path: dist/*
+          if-no-files-found: error
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.target }}
+          path: wheels/*.whl
           if-no-files-found: error
 
   publish:
@@ -111,6 +108,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: archive-*
           path: dist
           merge-multiple: true
 
