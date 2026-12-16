@@ -97,9 +97,9 @@ Round-trip is enforced before formatting (`assert_roundtrip` in `vuff_sv_ast`) â
 
 ## Distribution: install script, Nix, pre-commit, release binaries
 
-`scripts/install.sh` is POSIX `sh` because users pipe it from `curl`. It detects the host triple, resolves the latest tag from the `releases/latest` redirect unless `VUFF_VERSION` is set, downloads the archive and its sha256, runs the binary once, then moves it into `VUFF_INSTALL_DIR`. It is served from `main`, so it must keep working with the archive names of every published release.
+`scripts/install.sh` is the only downloader. It is POSIX `sh` because users pipe it from `curl`. It detects the host triple, resolves the latest tag from the `releases/latest` redirect unless `VUFF_VERSION` is set, downloads the archive and its sha256, runs the binary once, then moves it into `VUFF_INSTALL_DIR`. It is served from `main`, so it must keep working with the archive names of every published release.
 
-`.pre-commit-hooks.yaml` exposes `vuff-format`, `vuff-format-check`, and `vuff-lint` via `language: script`. The script is `scripts/vuff-pre-commit` (a bash bootstrap) â€” it reads the version from `[workspace.package]` in `Cargo.toml`, detects host triple, downloads the matching archive from `github.com/KelvinChung2000/vuff/releases/download/<tag>/`, sha256-verifies it, caches under `$XDG_CACHE_HOME/vuff/<tag>/<target>/vuff`, and execs. Env overrides exist for development: `VUFF_BIN`, `VUFF_VERSION`, `VUFF_REPO`, `VUFF_CACHE_DIR`, `VUFF_SKIP_VERIFY`. When changing the bootstrap, keep it POSIX bash and shebang-driven so pre-commit on Windows (Git Bash) keeps working.
+`.pre-commit-hooks.yaml` exposes `vuff-format`, `vuff-format-check`, and `vuff-lint` via `language: script`. The script is `scripts/vuff-pre-commit`. It reads the version from `[workspace.package]` in `Cargo.toml`, calls `install.sh` to fill `$XDG_CACHE_HOME/vuff/<tag>/<platform>/`, and execs the binary. Env overrides: `VUFF_BIN`, `VUFF_VERSION`, `VUFF_REPO`, `VUFF_CACHE_DIR`, `VUFF_SKIP_VERIFY`. Keep it shebang-driven bash so pre-commit on Windows (Git Bash) keeps working.
 
 `flake.nix` builds `vuff` from source and reads the version from `Cargo.toml`, so a release needs no edit there. `x86_64-darwin` is absent because nixpkgs dropped it in 26.11.
 

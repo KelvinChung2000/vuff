@@ -194,7 +194,7 @@ repos:
 
 `pre-commit install` and the first hook run will transparently download the
 matching prebuilt `vuff` binary from the GitHub release, verify its sha256,
-cache it under `$XDG_CACHE_HOME/vuff/<tag>/<target>/`, and reuse it on every
+cache it under `$XDG_CACHE_HOME/vuff/<tag>/<platform>/`, and reuse it on every
 later run. No `cargo`, no manual install.
 
 Three hook ids are exposed:
@@ -225,7 +225,7 @@ pre-commit run vuff-format-check --all-files
 
 ### Bootstrap escape hatches
 
-The download step is implemented by `scripts/vuff-pre-commit`. It honors a
+`scripts/vuff-pre-commit` downloads through `scripts/install.sh`. It honors a
 few environment variables, mainly for development and locked-down networks:
 
 | Variable | Purpose |
