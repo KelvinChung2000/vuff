@@ -44,7 +44,7 @@ curl -LsSf https://raw.githubusercontent.com/KelvinChung2000/vuff/main/scripts/i
 
 The installer verifies the sha256 of the archive and writes `vuff` to
 `~/.local/bin`, which must be on `PATH`. Run it again to upgrade. The Linux
-binaries need glibc 2.18 or later, so use Nix or Cargo on Alpine and NixOS. Set
+binaries need glibc 2.17 or later, so use Nix or Cargo on Alpine and NixOS. Set
 variables on `sh` to change what the installer does:
 
 ```sh
@@ -57,6 +57,13 @@ curl -LsSf https://raw.githubusercontent.com/KelvinChung2000/vuff/main/scripts/i
 | `VUFF_INSTALL_DIR` | Directory that receives the binary (default: `~/.local/bin`). |
 | `VUFF_REPO` | `owner/name` of the GitHub repo to download from (default: `KelvinChung2000/vuff`). |
 | `VUFF_SKIP_VERIFY` | Set to `1` to skip sha256 verification of the archive. |
+
+With Python tooling, install the same binary from PyPI:
+
+```sh
+uv tool install vuff
+pip install vuff
+```
 
 With Nix flakes on Linux or Apple silicon macOS, run `vuff` once or add it to a
 profile. Nix compiles it from source:
@@ -268,6 +275,7 @@ How it works:
    workflow) to build the cross-platform matrix, package each target as
    `vuff-vX.Y.Z-<target>.{tar.gz,zip}` with a sibling `.sha256`, and upload
    the artifacts onto the Release that release-please just created.
+5. The `publish-pypi` job uploads the wheels from the same build to PyPI.
 
 Pre-commit consumers can then pin `rev: vX.Y.Z`.
 

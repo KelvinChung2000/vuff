@@ -95,7 +95,7 @@ Round-trip is enforced before formatting (`assert_roundtrip` in `vuff_sv_ast`) â
 
 `docs/spec-tracker.md` is the source of truth for which IEEE 1800-2017 Annex A productions are implemented. Status values are `todo`, `wip`, `done`, `skip-v0.1`. When you touch a row: bump status, name the owning module file under `crates/vuff_sv_formatter/src/`, cite the goldens proving it, and never mark `done` without both default-config and at least one non-default-config golden passing. Spec PDF is at `docs/spec/ieee1800-2017.pdf`; sv-parser's `RefNode` variants are 1:1 with Annex A productions and are the dispatch key.
 
-## Distribution: install script, Nix, pre-commit, release binaries
+## Distribution: install script, PyPI, Nix, pre-commit, release binaries
 
 `scripts/install.sh` is the only downloader. It is POSIX `sh` because users pipe it from `curl`. It detects the host triple, resolves the latest tag from the `releases/latest` redirect unless `VUFF_VERSION` is set, downloads the archive and its sha256, runs the binary once, then moves it into `VUFF_INSTALL_DIR`. It is served from `main`, so it must keep working with the archive names of every published release.
 
@@ -106,8 +106,8 @@ Round-trip is enforced before formatting (`assert_roundtrip` in `vuff_sv_ast`) â
 Releases are fully automated. Workflows in `.github/workflows/`:
 
 - `ci.yml` runs on every PR and push to `main`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace --locked` across Linux/macOS/Windows, and `nix build` on Linux. PR runs cancel in-flight on new pushes; main runs do not.
-- `release-please.yml` runs on every push to `main`. It uses `googleapis/release-please-action@v5` (config: `release-please-config.json`, manifest: `.release-please-manifest.json`) to maintain a single Release PR that bumps `[workspace.package].version`, syncs `Cargo.lock`, and writes `CHANGELOG.md` based on Conventional Commits since the last release. Merging that PR creates the `vX.Y.Z` tag + GitHub Release. The same workflow then calls `release.yml` to build and upload binaries onto the just-created Release.
-- `release.yml` is a reusable workflow (`workflow_call`) that builds the cross-platform matrix (Linux x86_64/aarch64 via cross, macOS x86_64/aarch64, Windows x86_64), packages archives + sha256 sidecars, and uploads them to the supplied tag. It also keeps `workflow_dispatch` for manual dry-run builds (skips publish). The `push: tags` trigger has been removed â€” release-please is the only path that ships binaries.
+- `release-please.yml` runs on every push to `main`. It uses `googleapis/release-please-action@v5` (config: `release-please-config.json`, manifest: `.release-please-manifest.json`) to maintain a single Release PR that bumps `[workspace.package].version`, syncs `Cargo.lock`, and writes `CHANGELOG.md` based on Conventional Commits since the last release. Merging that PR creates the `vX.Y.Z` tag + GitHub Release. The same workflow then calls `release.yml` to build and upload binaries onto the just-created Release, and its `publish-pypi` job uploads the wheels. That job cannot move into `release.yml`, because PyPI trusted publishing rejects reusable workflows.
+- `release.yml` is a reusable workflow (`workflow_call`) that builds the cross-platform matrix (Linux x86_64/aarch64 in manylinux2014 containers, macOS x86_64/aarch64, Windows x86_64), packages archives + sha256 sidecars, and uploads them to the supplied tag. One `maturin` run per target (config: `pyproject.toml`) produces both the binary in the archive and the wheel. It also keeps `workflow_dispatch` for manual dry-run builds (skips publish). The `push: tags` trigger has been removed â€” release-please is the only path that ships binaries.
 
 Conventional Commit PR titles are not gated by a workflow; the maintainer enforces this manually at merge time. release-please only counts commits whose subjects match `feat`, `fix`, `perf`, etc.
 
