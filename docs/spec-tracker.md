@@ -61,7 +61,7 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | A.1.1 library text | `LibraryText` | skip-v0.1 | — | — |
 | A.1.2 source text | `SourceText`, `Description` | done | `source_text/root.rs` | 01, 02, 30, 31, 32, 34, 35 |
 | A.1.3 module parameters | `ParameterPortList`, `ParameterDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs` | 13, 42, 130, 131, 132, 171 |
-| A.1.3 module ports | `ListOfPorts`, `ListOfPortDeclarations`, `NonansiPortDeclaration`, `AnsiPortDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs`, `list/port_columns.rs` | 12, 40, 41, 42, 43, 87, 88, 89, 90, 91, 170, 173 |
+| A.1.3 module ports | `ListOfPorts`, `ListOfPortDeclarations`, `NonansiPortDeclaration`, `AnsiPortDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs`, `list/port_columns.rs` | 12, 40, 41, 42, 43, 87, 88, 89, 90, 91, 170, 173, 177 |
 | A.1.4 module items | `ModuleItem`, `ModuleOrGenerateItem` | done | (pass-through tokens) | 116, 117 |
 | A.1.4 module declaration | `ModuleDeclarationAnsi`, `ModuleDeclarationNonansi` | done | `module/module_declaration.rs` | 01, 02, 03, 04, 30, 31, 32, 33, 34, 35 |
 | A.1.5 interface declaration | `InterfaceDeclaration*` | skip-v0.1 | — | — |
@@ -136,8 +136,8 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | A.8.4 primaries | `Primary`, `PrimaryLiteral` | done | (pass-through tokens) | 111 |
 | A.8.4 empty queue | `EmptyQueue` | done | (pass-through tokens) | 141 |
 | A.8.5 expression left-side | `VariableLvalue`, `NetLvalue` | done | (pass-through tokens) | 110 |
-| A.8.6 operators | `UnaryOperator`, `BinaryOperator`, `IncOrDecOperator` | done | `tokens/spacing.rs`, `expr/prefix_operator.rs` | 01, 137, 138, 139, 165 |
-| A.8.7 numbers | `IntegralNumber`, `RealNumber`, `DecimalNumber` | done | (pass-through tokens) | 01 |
+| A.8.6 operators | `UnaryOperator`, `BinaryOperator`, `IncOrDecOperator` | done | `tokens/spacing.rs`, `expr/prefix_operator.rs` | 01, 137, 138, 139, 165, 176 |
+| A.8.7 numbers | `IntegralNumber`, `RealNumber`, `DecimalNumber` | done | `expr/prefix_operator.rs` | 01, 178 |
 | A.8.8 strings | `StringLiteral` | done | (pass-through tokens) | — |
 
 ## Annex A.9 — General

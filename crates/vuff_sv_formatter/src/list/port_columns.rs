@@ -35,7 +35,6 @@ struct Widths {
     direction: usize,
     ty: usize,
     high_bound: usize,
-    low_bound: usize,
     packed: usize,
 }
 pub(crate) fn port_column_gaps(ctx: &FormatCtx<'_>) -> Vec<Option<usize>> {
@@ -128,6 +127,7 @@ fn starts_line(ctx: &FormatCtx<'_>, i: usize) -> bool {
 impl Widths {
     fn of(ctx: &FormatCtx<'_>, rows: &[Vec<Cell>]) -> Self {
         let mut widths = Self::default();
+        let mut low_bound = 0;
         for cell in rows.iter().flatten() {
             let width = ctx.inline_width(cell.first, cell.last);
             match cell.column {
@@ -136,7 +136,7 @@ impl Widths {
                 PortColumn::Packed => match PackedRange::of(ctx, cell) {
                     Some(range) => {
                         widths.high_bound = widths.high_bound.max(range.high_bound_width(ctx));
-                        widths.low_bound = widths.low_bound.max(range.low_bound_width(ctx));
+                        low_bound = low_bound.max(range.low_bound_width(ctx));
                     }
                     None => widths.packed = widths.packed.max(width),
                 },
@@ -144,7 +144,7 @@ impl Widths {
             }
         }
         if widths.high_bound > 0 {
-            let range = "[:]".len() + widths.high_bound + widths.low_bound;
+            let range = "[:]".len() + widths.high_bound + low_bound;
             widths.packed = widths.packed.max(range);
         }
         widths
@@ -169,6 +169,9 @@ impl PackedRange {
         let mut depth = 0;
         let mut colon = None;
         for i in ctx.emitted_tokens(cell.first, cell.last).filter(is_plain) {
+            if depth == 0 && i != cell.first {
+                return None;
+            }
             match ctx.tokens[i].text {
                 text if is_opener(text) => depth += 1,
                 text if is_closer(text) => depth -= 1,
@@ -207,8 +210,8 @@ fn place_row(ctx: &FormatCtx<'_>, row: &[Cell], widths: &Widths, gaps: &mut [Opt
                 gaps[range.open + 1] = Some(widths.high_bound - high);
                 gaps[range.colon] = Some(0);
                 gaps[range.colon + 1] = Some(0);
-                width = widths.packed;
-                gaps[range.close] = Some(widths.packed - "[:]".len() - widths.high_bound - low);
+                width = "[:]".len() + widths.high_bound + low;
+                gaps[range.close] = Some(0);
             }
         }
         filled = start + width;

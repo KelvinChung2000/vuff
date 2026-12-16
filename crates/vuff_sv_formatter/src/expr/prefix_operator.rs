@@ -1,6 +1,8 @@
 //! Annex A.8.6 `unary_operator`, plus the `*` of an implicit event
-//! list (`@(*)`, A.6.5). These share their spelling with binary
-//! operators but must not attract the binary operators' spaces.
+//! list (`@(*)`, A.6.5), the exponent sign of a real number (`1e-9`,
+//! A.8.7) and the polarity of a specify path (`-=>`, A.7.4). These share
+//! their spelling with binary operators but must not attract the binary
+//! operators' spaces.
 
 use vuff_sv_ast::{NodeEvent, RefNode, SyntaxTree, Token};
 
@@ -26,6 +28,9 @@ pub(crate) fn prefix_operator_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> V
 fn is_prefix_operator(node: &RefNode<'_>) -> bool {
     matches!(
         node,
-        RefNode::UnaryOperator(_) | RefNode::EventControlParenAsterisk(_)
+        RefNode::UnaryOperator(_)
+            | RefNode::EventControlParenAsterisk(_)
+            | RefNode::RealNumberFloating(_)
+            | RefNode::PolarityOperator(_)
     )
 }

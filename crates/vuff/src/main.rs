@@ -183,8 +183,8 @@ fn lint_file(linter: &mut Linter, path: &Path) -> Result<bool> {
     }
 
     let defines: HashMap<String, Option<Define>> = HashMap::new();
-    let include_paths: Vec<PathBuf> = Vec::new();
-    match parse_sv_str(src, path, &defines, &include_paths, false, false) {
+    let include_paths = path.parent();
+    match parse_sv_str(src, path, &defines, include_paths.as_slice(), false, false) {
         Ok((syntax_tree, _new_defines)) => {
             for failure in vuff_linter::syntax_failures(linter, src, path, &syntax_tree) {
                 print_lint_failure(&failure, src);
@@ -411,5 +411,28 @@ fn begin_style_name(value: BeginStyle) -> &'static str {
     match value {
         BeginStyle::KAndR => "k_and_r",
         BeginStyle::Allman => "allman",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lint_resolves_an_include_beside_the_linted_file() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("defs.svh"), "`define WIDTH 8\n").unwrap();
+        let path = root.path().join("m.sv");
+        std::fs::write(
+            &path,
+            "`include \"defs.svh\"\nmodule m;\n  logic [`WIDTH-1:0] a;\n  always_comb a <= 0;\nendmodule\n",
+        )
+        .unwrap();
+        let config = vuff_linter::config_from_vuff_toml(
+            "[textrules]\n[syntaxrules]\nnon_blocking_assignment_in_always_comb = true",
+        )
+        .unwrap();
+
+        assert!(lint_file(&mut Linter::new(config), &path).unwrap());
     }
 }
