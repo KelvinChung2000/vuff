@@ -60,7 +60,10 @@ pub(crate) fn list_layout(
         if macro_calls.skip_tok.contains(&i) {
             continue;
         }
-        if std::mem::take(&mut starts_row) && breaks[i] == LineBreak::AsInSource {
+        if std::mem::take(&mut starts_row)
+            && breaks[i] == LineBreak::AsInSource
+            && !trivia.in_inline_chain[i]
+        {
             breaks[i] = LineBreak::RowStart;
         }
         let is_macro = macro_calls.run_at_start.contains_key(&i);

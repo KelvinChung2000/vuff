@@ -173,9 +173,12 @@ crates/vuff_sv_formatter/src/
 | Ternary multi-line layout | done | `expr/conditional.rs` | 26, 27, 49, 50 |
 | Multi-line attribute layout | done | `attribute/spans.rs` | 22, 25, 39 |
 | Comment attachment (leading / trailing / dangling) | done | `tokens/trivia.rs`, `verbatim.rs` | 14, 15, 163, 167 |
-| Conditional directives indent as blocks | done | `trivia.rs`, `context.rs` | 92, 93, 94, 95, 152, 157, 158, 159, 168 |
+| Conditional directives indent as blocks | done | `trivia.rs`, `context.rs` | 92, 93, 94, 95, 152, 157, 158, 159, 168, 184 |
+| A conditional directive chain on one line stays on it | done | `trivia.rs`, `tokens/trivia.rs`, `list/line_breaks.rs` | 187, 190 |
 | Other directives indent with the following code | done | `indent_map.rs` | 160, 161 |
 | Macro calls stay as written | done | `expr/macro_calls.rs` | 156, 159, 162 |
+| Macros the file does not define | done | `vuff_sv_ast/src/opaque_macro.rs`, `expr/macro_calls.rs` | 180, 188 |
+| Code between `` `*_begin `` and `` `*_end `` calls is indented | done | `indent_map.rs` | 185, 189 |
 | Line ending follows the first line | done | `lib.rs` | — |
 
 ## Out of scope for v0.1 (explicit)

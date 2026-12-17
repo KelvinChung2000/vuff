@@ -184,8 +184,11 @@ command line, with `/` separators and without a leading `./`.
 
 ## Limitations
 
-A file that uses a macro it does not define, such as one from an included
-header, cannot be parsed. `vuff format` reports it and leaves it unchanged.
+`vuff format` does not read `` `include `` files. `vuff lint` reports an error for
+a file that includes one it cannot find. A macro without a known definition is
+parsed by its position in the code and printed as written. If that position is
+not valid SystemVerilog, `vuff format` reports the line, names the undefined
+macros and leaves the file unchanged.
 
 The formatter intentionally has few knobs. New options should only be added
 when they cover real SystemVerilog style constraints that cannot be handled by

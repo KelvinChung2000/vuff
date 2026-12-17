@@ -18,42 +18,114 @@ pub use sv_parser::{
     RefNode, Statement, StatementItem, StatementOrNull, SyntaxTree,
 };
 
-use std::path::Path;
+mod opaque_macro;
 
-use sv_parser::{parse_sv_pp, preprocess_str, Defines};
+use opaque_macro::StandIns;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use sv_parser::{parse_sv_pp, preprocess_str};
+
+pub use sv_parser::{Define, DefineText, Defines};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
-    #[error("line {line}, column {column}: syntax error")]
-    Syntax { line: usize, column: usize },
-    #[error("syntax error; the parser reported no position")]
-    UnlocatedSyntax,
-    #[error("macro `{0}` is not defined in this file, so the file cannot be parsed")]
-    UndefinedMacro(String),
+    #[error(transparent)]
+    Syntax(SyntaxError),
     #[error(transparent)]
     Parser(sv_parser::Error),
 }
 
-impl ParseError {
-    /// Describe a parser error for `source`, the text of `path`.
-    #[must_use]
-    pub fn new(error: sv_parser::Error, source: &str, path: &Path) -> Self {
-        match error {
-            sv_parser::Error::DefineNotFound(name) => Self::UndefinedMacro(name),
-            sv_parser::Error::Parse(Some((failed_path, offset))) if failed_path == path => {
-                let (line, column) = source
-                    .char_indices()
-                    .take_while(|&(position, _)| position < offset)
-                    .fold((1, 1), |(line, column), (_, c)| match c {
-                        '\n' => (line + 1, 1),
-                        _ => (line, column + 1),
-                    });
-                Self::Syntax { line, column }
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub struct SyntaxError {
+    pub position: Option<SourcePosition>,
+    /// Macros that the source calls but does not define.
+    pub undefined_macros: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourcePosition {
+    /// Line number, from 1.
+    pub line: usize,
+    /// Column in characters, from 1.
+    pub column: usize,
+    /// Byte offset into the source.
+    pub offset: usize,
+}
+
+impl fmt::Display for SyntaxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const NAMED_MACROS: usize = 5;
+        match self.position {
+            Some(SourcePosition { line, column, .. }) => {
+                write!(f, "line {line}, column {column}: syntax error")?;
             }
-            sv_parser::Error::Parse(None) => Self::UnlocatedSyntax,
-            error => Self::Parser(error),
+            None => f.write_str("syntax error; the parser reported no position")?,
+        }
+        if self.undefined_macros.is_empty() {
+            return Ok(());
+        }
+        let named: Vec<String> = self
+            .undefined_macros
+            .iter()
+            .take(NAMED_MACROS)
+            .map(|name| format!("`{name}`"))
+            .collect();
+        let unnamed = self.undefined_macros.len() - named.len();
+        write!(f, " (macros not defined in this file: {}", named.join(", "))?;
+        if unnamed > 0 {
+            write!(f, " and {unnamed} more")?;
+        }
+        f.write_str(")")
+    }
+}
+
+impl ParseError {
+    fn new(
+        error: sv_parser::Error,
+        source: &str,
+        path: &Path,
+        undefined_macros: Vec<String>,
+    ) -> Self {
+        let position = match error {
+            sv_parser::Error::Parse(Some((failed_path, offset))) if failed_path == path => {
+                Some(SourcePosition::of(source, offset))
+            }
+            sv_parser::Error::Parse(None) => None,
+            error => return Self::Parser(error),
+        };
+        Self::Syntax(SyntaxError {
+            position,
+            undefined_macros,
+        })
+    }
+}
+
+impl SourcePosition {
+    fn of(source: &str, offset: usize) -> Self {
+        let (line, column) = source
+            .char_indices()
+            .take_while(|&(position, _)| position < offset)
+            .fold((1, 1), |(line, column), (_, c)| match c {
+                '\n' => (line + 1, 1),
+                _ => (line, column + 1),
+            });
+        Self {
+            line,
+            column,
+            offset,
         }
     }
+}
+
+/// What the caller knows about the code around one source file.
+#[derive(Debug, Default)]
+pub struct ParseInputs {
+    pub defines: Defines,
+    /// Directories searched for `` `include `` files. When this is empty,
+    /// the directives stay in the text as written.
+    pub include_paths: Vec<PathBuf>,
 }
 
 /// The result of parsing — tree plus the preprocessed source used as the
@@ -87,34 +159,51 @@ impl Parsed {
     }
 }
 
-/// Parse `source` without reading any other file. An `` `include ``
-/// directive stays in [`Parsed::text`] as written.
+/// Parse `source` without reading any other file.
 pub fn parse(source: &str, path: &Path) -> Result<Parsed, ParseError> {
-    const IGNORE_INCLUDE: bool = true;
-    const STRIP_COMMENTS: bool = false;
+    parse_with(source, path, &ParseInputs::default())
+}
+
+/// Parse `source`. A call to a macro that neither `source` nor `inputs`
+/// defines stands for whatever the grammar accepts at that place.
+pub fn parse_with(source: &str, path: &Path, inputs: &ParseInputs) -> Result<Parsed, ParseError> {
     const ALLOW_INCOMPLETE: bool = false;
 
-    let include_paths: &[&Path] = &[];
-    let (pp, defines) = preprocess_str(
-        source,
-        path,
-        &Defines::new(),
-        include_paths,
-        IGNORE_INCLUDE,
-        STRIP_COMMENTS,
-        0,
-        0,
-    )
-    .map_err(|error| ParseError::new(error, source, path))?;
+    let StandIns {
+        defines,
+        undefined_macros,
+    } = opaque_macro::stand_ins(source, path, inputs)
+        .map_err(|error| ParseError::new(error, source, path, Vec::new()))?;
+    let (pp, defines) = preprocess(source, path, &defines, &inputs.include_paths, false)
+        .map_err(|error| ParseError::new(error, source, path, undefined_macros.clone()))?;
     let text = pp.text().to_owned();
     let (tree, _) = parse_sv_pp(pp, defines, ALLOW_INCOMPLETE)
-        .map_err(|error| ParseError::new(error, source, path))?;
+        .map_err(|error| ParseError::new(error, source, path, undefined_macros))?;
     Ok(Parsed {
         tree,
         text,
         original: source.to_owned(),
         original_path: path.to_owned(),
     })
+}
+
+fn preprocess(
+    source: &str,
+    path: &Path,
+    defines: &Defines,
+    include_paths: &[PathBuf],
+    strip_comments: bool,
+) -> Result<(PreprocessedText, Defines), sv_parser::Error> {
+    preprocess_str(
+        source,
+        path,
+        defines,
+        include_paths,
+        include_paths.is_empty(),
+        strip_comments,
+        0,
+        0,
+    )
 }
 
 /// A single token seen by the parser, in source order.

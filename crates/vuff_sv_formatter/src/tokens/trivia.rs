@@ -37,7 +37,16 @@ pub(crate) fn block_state_after(mut in_block: bool, line: &str) -> bool {
 pub(crate) struct SliceLayout {
     pub(crate) is_leading: bool,
     pub(crate) tail_depth: u32,
-    pub(crate) tail_break: bool,
+    pub(crate) tail: Tail,
+    pub(crate) head_attaches: bool,
+}
+
+/// How the token after the gap follows a segment on the same line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tail {
+    Break,
+    Space,
+    Attach,
 }
 
 /// Emit a classified [`TriviaSlice`] into the formatter's IR buffer.
@@ -103,13 +112,19 @@ pub(crate) fn emit_trivia_slice(
             }
             TriviaSegment::IfdefKeyword {
                 text,
+                nl_before,
+                nl_after,
                 chain_extra,
                 position,
             } => {
                 let depth = f.chain_keyword_depth(*position, body_depth + *chain_extra);
-                place_on_fresh_line(f, is_first && layout.is_leading, depth);
+                if *nl_before {
+                    place_on_fresh_line(f, is_first && layout.is_leading, depth);
+                } else if !(is_first && layout.head_attaches) {
+                    f.push_static(" ");
+                }
                 f.push_text(text.clone());
-                last_was_inline_only = false;
+                last_was_inline_only = !*nl_after;
             }
             TriviaSegment::DirectiveLine { text, chain_extra } => {
                 let depth = body_depth + *chain_extra;
@@ -117,7 +132,19 @@ pub(crate) fn emit_trivia_slice(
                 f.push_text(text.clone());
                 last_was_inline_only = false;
             }
-            TriviaSegment::SkippedBody { text, chain_extra } => {
+            TriviaSegment::SkippedBody {
+                text,
+                nl_before: false,
+                nl_after,
+                ..
+            } => {
+                f.push_static(" ");
+                f.push_text(text.clone());
+                last_was_inline_only = !*nl_after;
+            }
+            TriviaSegment::SkippedBody {
+                text, chain_extra, ..
+            } => {
                 // First line lands at column 0; `push_skipped_body_text`
                 // writes the indent itself so each continuation line
                 // also gets it.
@@ -135,8 +162,10 @@ pub(crate) fn emit_trivia_slice(
     f.depth = saved_depth;
     f.in_statement = saved_in_statement;
 
-    if last_was_inline_only && !layout.tail_break {
-        f.push_static(" ");
+    if last_was_inline_only && layout.tail != Tail::Break {
+        if !(slice.ends_complete() && layout.tail == Tail::Attach) {
+            f.push_static(" ");
+        }
     } else {
         ensure_fresh_line(f);
         f.depth = layout.tail_depth;

@@ -12,10 +12,11 @@ use std::ops::Range;
 use vuff_sv_ast::{
     ClassConstructorDeclaration, ConstraintExpression, ConstraintSet, DirectiveDetail,
     DirectiveKind, FunctionStatementOrNull, GenerateBlock, GenerateItem, IfGenerateConstruct,
-    ModuleItem, NodeEvent, Parsed, RefNode, Statement, StatementItem, StatementOrNull, SyntaxTree,
-    Token,
+    ModuleItem, NodeEvent, Parsed, PpRange, RefNode, Statement, StatementItem, StatementOrNull,
+    SyntaxTree, Token,
 };
 
+use crate::expr::call_site;
 use crate::extent::TokenExtent;
 use crate::tokens::delimiters::is_closer;
 
@@ -78,35 +79,71 @@ fn stays_in_token_stream(kind: DirectiveKind) -> bool {
 /// chain's keyword can sit one level outside its body. Tokens outside any
 /// chain get `0`.
 pub(crate) fn chain_depth_map(parsed: &Parsed, extents: &[TokenExtent]) -> Vec<u32> {
-    let intervals = collect_branch_body_intervals(parsed);
+    let intervals = collect_body_intervals(parsed);
     extents
         .iter()
         .map(|e| chain_depth_at(&intervals, e.original.begin))
         .collect()
 }
 
-/// Branch-body byte ranges (in original-source coordinates) for every
-/// `\`ifdef` / `\`ifndef` / `\`elsif` / `\`else` branch, regardless of
-/// whether it was taken.
-pub(crate) fn collect_branch_body_intervals(parsed: &Parsed) -> Vec<(usize, usize)> {
+/// Byte ranges of the original source whose content sits one level deeper
+/// than the macro-level construct around it: every `` `ifdef `` branch
+/// body, and the code between a `` `*_begin `` and a `` `*_end `` call
+/// that both expand to nothing.
+pub(crate) fn collect_body_intervals(parsed: &Parsed) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut calls: Vec<PpRange> = Vec::new();
     for d in parsed.tree.directives() {
         if d.original_path != parsed.original_path {
             continue;
         }
-        let DirectiveDetail::IfdefChain(ref chain) = d.detail else {
-            continue;
-        };
-        for b in &chain.branches {
-            if let Some(body) = &b.body_original_range {
-                out.push((body.begin, body.end));
+        match &d.detail {
+            DirectiveDetail::IfdefChain(chain) => out.extend(
+                chain
+                    .branches
+                    .iter()
+                    .filter_map(|b| b.body_original_range.as_ref())
+                    .map(|body| (body.begin, body.end)),
+            ),
+            DirectiveDetail::MacroUsage(_) if d.pp_range.is_none() => {
+                calls.extend(call_site(parsed, d));
             }
+            _ => {}
         }
     }
+    let blocks = macro_blocks(parsed, calls, &out);
+    out.extend(blocks);
     out
 }
 
-/// Count of branch-body intervals containing `pos` (linear; the count is
+fn macro_blocks(
+    parsed: &Parsed,
+    mut calls: Vec<PpRange>,
+    branches: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    calls.sort_by_key(|call| call.begin);
+    let mut blocks = Vec::new();
+    let mut open: Vec<&PpRange> = Vec::new();
+    for call in &calls {
+        let text = &parsed.original[call.begin + "`".len()..call.end];
+        let name_len = text
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(text.len());
+        let name = text[..name_len].to_ascii_lowercase();
+        if name.ends_with("_begin") {
+            open.push(call);
+        } else if name.ends_with("_end") {
+            if let Some(opener) = open.pop() {
+                if chain_depth_at(branches, opener.begin) == chain_depth_at(branches, call.begin) {
+                    blocks.push((opener.end, call.begin));
+                }
+            }
+        }
+    }
+    blocks
+}
+
+/// Count of body intervals containing `pos` (linear; the count is
 /// always small in practice).
 pub(crate) fn chain_depth_at(intervals: &[(usize, usize)], pos: usize) -> u32 {
     u32::try_from(

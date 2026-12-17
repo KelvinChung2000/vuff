@@ -6,7 +6,7 @@
 use crate::context::{FormatCtx, Formatter};
 use crate::format_ext::Format;
 use crate::module::{find_module_spans, ModuleDeclarationRule, ModuleSpan};
-use crate::tokens::trivia::{emit_trivia_slice, ensure_trailing_newline, SliceLayout};
+use crate::tokens::trivia::{emit_trivia_slice, ensure_trailing_newline, SliceLayout, Tail};
 use crate::verbatim::format_token_range;
 
 pub(crate) struct SourceTextRoot;
@@ -24,7 +24,8 @@ impl Format for SourceTextRoot {
                 SliceLayout {
                     is_leading: true,
                     tail_depth: 0,
-                    tail_break: false,
+                    tail: Tail::Space,
+                    head_attaches: false,
                 },
             );
             ensure_trailing_newline(&mut f.out);
@@ -42,7 +43,8 @@ impl Format for SourceTextRoot {
             SliceLayout {
                 is_leading: false,
                 tail_depth: 0,
-                tail_break: false,
+                tail: Tail::Space,
+                head_attaches: false,
             },
         );
 
@@ -74,7 +76,8 @@ fn dispatch(ctx: &FormatCtx<'_>, f: &mut Formatter, spans: &[ModuleSpan], n: usi
                 SliceLayout {
                     is_leading: f.out.is_empty(),
                     tail_depth: 0,
-                    tail_break: false,
+                    tail: Tail::Space,
+                    head_attaches: false,
                 },
             );
         }

@@ -8,6 +8,7 @@ use vuff_sv_ast::{DirectiveKind, DirectiveSpan, Parsed, PpRange, Token};
 #[derive(Debug)]
 pub(crate) struct MacroRun {
     pub(crate) expansion: PpRange,
+    pub(crate) last_token: usize,
     pub(crate) call_site: PpRange,
     pub(crate) call_text: String,
 }
@@ -35,6 +36,7 @@ pub(crate) fn build_macro_calls(parsed: &Parsed, tokens: &[Token<'_>]) -> MacroC
             first,
             MacroRun {
                 expansion,
+                last_token: end - 1,
                 call_site,
                 call_text: parsed.original[call_site.begin..call_site.end].to_owned(),
             },

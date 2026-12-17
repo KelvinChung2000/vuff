@@ -185,8 +185,8 @@ mod tests {
                 "line 2, column 10: syntax error",
             ),
             (
-                "module m;\n  `FOO(a)\nendmodule\n",
-                "macro `FOO` is not defined in this file, so the file cannot be parsed",
+                "module m;\n  `FOO(a)\n  wire b = ;\nendmodule\n",
+                "line 3, column 10: syntax error (macros not defined in this file: `FOO`)",
             ),
         ] {
             let error = format_source(src, &FormatOptions::default()).unwrap_err();

@@ -1,6 +1,5 @@
 //! `vuff`, the SystemVerilog formatter, linter and language server CLI.
 
-use std::collections::HashMap;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,12 +7,11 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use similar::TextDiff;
-use sv_parser::{parse_sv_str, Define};
 use svlint::linter::{Linter, TextRuleEvent};
 use vuff_config::{
     load_config, BeginStyle, ConfigSource, FormatOptions, IndentStyle, ResolvedConfig,
 };
-use vuff_sv_ast::ParseError;
+use vuff_sv_ast::{ParseError, ParseInputs, SourcePosition, SyntaxError};
 use vuff_sv_formatter::{format_source, BYTE_ORDER_MARK};
 
 /// Standard Unix-ish exit codes.
@@ -182,22 +180,25 @@ fn lint_file(linter: &mut Linter, path: &Path) -> Result<bool> {
         beg += line.len();
     }
 
-    let defines: HashMap<String, Option<Define>> = HashMap::new();
-    let include_paths = path.parent();
-    match parse_sv_str(src, path, &defines, include_paths.as_slice(), false, false) {
-        Ok((syntax_tree, _new_defines)) => {
-            for failure in vuff_linter::syntax_failures(linter, src, path, &syntax_tree) {
+    let inputs = ParseInputs {
+        include_paths: path.parent().map(Path::to_path_buf).into_iter().collect(),
+        ..ParseInputs::default()
+    };
+    match vuff_sv_ast::parse_with(src, path, &inputs) {
+        Ok(parsed) => {
+            for failure in vuff_linter::syntax_failures(linter, src, path, &parsed.tree) {
                 print_lint_failure(&failure, src);
                 failed = true;
             }
         }
-        Err(err) => match ParseError::new(err, src, path) {
-            ParseError::Syntax { line, column } => {
-                eprintln!("{}:{line}:{column}: syntax error", path.display());
-                failed = true;
-            }
-            err => return Err(err).with_context(|| format!("parse {}", path.display())),
-        },
+        Err(ParseError::Syntax(SyntaxError {
+            position: Some(SourcePosition { line, column, .. }),
+            ..
+        })) => {
+            eprintln!("{}:{line}:{column}: syntax error", path.display());
+            failed = true;
+        }
+        Err(err) => return Err(err).with_context(|| format!("parse {}", path.display())),
     }
 
     Ok(failed)

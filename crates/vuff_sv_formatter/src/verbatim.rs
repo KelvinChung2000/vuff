@@ -13,7 +13,7 @@ use crate::gap::Gap;
 use crate::list::line_breaks::LineBreak;
 use crate::stmt::seq_block::wants_allman_break;
 use crate::tokens::delimiters::{is_closer, is_opener};
-use crate::tokens::trivia::{emit_trivia_slice, SliceLayout};
+use crate::tokens::trivia::{emit_trivia_slice, SliceLayout, Tail};
 
 // This function is intentionally long: it's the transitional engine
 // covering every CST shape that doesn't yet have a dedicated rule. Each
@@ -126,7 +126,8 @@ pub(crate) fn format_token_range(
 
         let slice = &ctx.trivia.slices[global_i];
         let opens_file = global_i == 0 && f.out.is_empty();
-        let gap_has_bytes = cursor < token_begin || opens_file;
+        let hides_directive = previous.is_some() && slice.has_visible_segment();
+        let gap_has_bytes = cursor < token_begin || opens_file || hides_directive;
         let drops_blank_line = line_break == LineBreak::GroupEdge && !slice.has_visible_segment();
         let follows_source = gap_has_bytes && !slice.is_inline_blank() && !drops_blank_line;
         let column_gap = ctx.column_gaps[global_i];
@@ -152,7 +153,12 @@ pub(crate) fn format_token_range(
                 SliceLayout {
                     is_leading: opens_file,
                     tail_depth: curr_depth,
-                    tail_break: line_break.is_required(),
+                    tail: match t.text {
+                        _ if line_break.is_required() => Tail::Break,
+                        ";" | "," | ")" => Tail::Attach,
+                        _ => Tail::Space,
+                    },
+                    head_attaches: previous.is_some_and(|p| is_opener(ctx.tokens[p].text)),
                 },
             );
         } else if column_gap.is_none() {
@@ -227,9 +233,11 @@ pub(crate) fn format_token_range(
             cursor = run.expansion.end;
             previous = Some(global_i);
             prev_scope_depth = scope_depth;
-            if bracket_depth > 0 {
-                f.in_statement = continues_row;
-            }
+            f.in_statement = if bracket_depth > 0 {
+                continues_row
+            } else {
+                !m.is_stmt_reset[run.last_token]
+            };
             continue;
         }
 

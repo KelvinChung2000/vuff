@@ -18,12 +18,11 @@ use std::default::Default;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use sv_parser::{parse_sv_str, Define, DefineText};
 use svlint::linter::{LintFailed, Linter, TextRuleEvent};
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{async_trait, Client, LanguageServer};
-use vuff_sv_ast::ParseError;
+use vuff_sv_ast::{Define, DefineText, ParseError, ParseInputs, SyntaxError};
 
 pub struct Backend {
     client: Client,
@@ -124,17 +123,20 @@ impl Backend {
 
             // Iterate over nodes in the concrete syntax tree, applying each
             // syntaxrule to each node in turn.
-            let parsed = parse_sv_str(&s, &src_path, &defines, &include_paths, false, false);
-            match parsed {
-                Ok((syntax_tree, _new_defines)) => {
-                    for failed in vuff_linter::syntax_failures(linter, &s, &src_path, &syntax_tree)
+            let inputs = ParseInputs {
+                defines,
+                include_paths,
+            };
+            match vuff_sv_ast::parse_with(&s, &src_path, &inputs) {
+                Ok(parsed) => {
+                    for failed in vuff_linter::syntax_failures(linter, &s, &src_path, &parsed.tree)
                     {
                         Self::push_failed(failed, &src_path, &s, &mut ret);
                     }
                 }
                 Err(x) => {
                     debug!("parse_error: {:?}", x);
-                    ret.push(parse_diagnostic(x, &src_path, s));
+                    ret.push(parse_diagnostic(&x, s));
                 }
             }
         } else {
@@ -287,17 +289,18 @@ fn generate_linter(search_start: &Path) -> std::result::Result<Linter, String> {
     Ok(Linter::new(config))
 }
 
-fn parse_diagnostic(error: sv_parser::Error, path: &Path, s: &str) -> Diagnostic {
+fn parse_diagnostic(error: &ParseError, s: &str) -> Diagnostic {
     let (range, message) = match error {
-        sv_parser::Error::Parse(Some((failed_path, pos))) if failed_path == path => {
-            let line_end = s[pos..].find('\n').map_or(s.len(), |len| pos + len);
-            let range = Range::new(position_at(s, pos), position_at(s, line_end));
+        ParseError::Syntax(SyntaxError {
+            position: Some(position),
+            ..
+        }) => {
+            let start = position.offset;
+            let end = s[start..].find('\n').map_or(s.len(), |len| start + len);
+            let range = Range::new(position_at(s, start), position_at(s, end));
             (range, String::from("syntax error"))
         }
-        error => {
-            let message = ParseError::new(error, s, path).to_string();
-            (Range::default(), message)
-        }
+        error => (Range::default(), error.to_string()),
     };
     Diagnostic::new(
         range,
@@ -339,19 +342,24 @@ mod tests {
 
     #[test]
     fn every_parse_failure_is_reported() {
-        let path = Path::new("m.sv");
+        let unlocated = ParseError::Syntax(SyntaxError {
+            position: None,
+            undefined_macros: vec![String::from("FOO")],
+        });
         let source = "module m;\n  wire a = ;\nendmodule\n";
-        let located = sv_parser::Error::Parse(Some((path.to_path_buf(), 21)));
-        let undefined = sv_parser::Error::DefineNotFound(String::from("FOO"));
+        let Err(located) = vuff_sv_ast::parse(source, Path::new("m.sv")) else {
+            panic!("the source has a syntax error");
+        };
         for (error, start, message) in [
-            (located, Position::new(1, 11), "syntax error"),
+            (located, Position::new(1, 9), "syntax error"),
             (
-                undefined,
+                unlocated,
                 Position::new(0, 0),
-                "macro `FOO` is not defined in this file, so the file cannot be parsed",
+                "syntax error; the parser reported no position \
+                 (macros not defined in this file: `FOO`)",
             ),
         ] {
-            let diagnostic = parse_diagnostic(error, path, source);
+            let diagnostic = parse_diagnostic(&error, source);
             assert_eq!(diagnostic.range.start, start);
             assert_eq!(diagnostic.message, message);
         }
