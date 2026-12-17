@@ -8,12 +8,20 @@ use std::ops::Range;
 
 use vuff_formatter::FormatElement;
 
+use crate::align::SourcePlace;
 use crate::context::{FormatCtx, Formatter};
 use crate::gap::Gap;
 use crate::list::line_breaks::LineBreak;
 use crate::stmt::seq_block::wants_allman_break;
 use crate::tokens::delimiters::{is_closer, is_opener};
-use crate::tokens::trivia::{emit_trivia_slice, SliceLayout, Tail};
+use crate::tokens::trivia::{emit_trivia_slice, ensure_fresh_line, SliceLayout, Tail};
+
+/// Where the right-hand side of an assignment starts.
+#[derive(Debug, Clone, Copy)]
+struct ChainAnchor {
+    column: u32,
+    line: usize,
+}
 
 // This function is intentionally long: it's the transitional engine
 // covering every CST shape that doesn't yet have a dedicated rule. Each
@@ -39,14 +47,14 @@ pub(crate) fn format_token_range(
     // chain's first `?` and equals the column right after the most
     // recent assignment operator on the same source line (`=`, `<=`,
     // …). Continuation lines after each chain `:` pad to this column.
-    let mut ternary_start_col: HashMap<usize, u32> = HashMap::new();
+    let mut ternary_start_col: HashMap<usize, ChainAnchor> = HashMap::new();
     // Maps chain_id of a chain `:` we just emitted; the next token
     // pads to that chain's start column.
     let mut pending_chain_continuation: Option<usize> = None;
     // Column right after the most recent same-line `=` / `<=` / op-equals
     // we emitted at top level (bracket_depth == 0). Cleared on `;` and
     // when an assignment-operator gap contains a newline.
-    let mut last_assign_anchor_col: Option<u32> = None;
+    let mut last_assign_anchor_col: Option<ChainAnchor> = None;
     // Flag set in the iteration that emitted an assignment operator;
     // the next iteration captures `f.col` after the inter-token gap.
     let mut assign_just_seen = false;
@@ -143,7 +151,7 @@ pub(crate) fn format_token_range(
         }
 
         if line_break.is_required() && !follows_source {
-            f.push_hardline();
+            ensure_fresh_line(f);
             f.push_indent_for_new_line();
         } else if follows_source && line_break != LineBreak::Forbidden {
             emit_trivia_slice(
@@ -154,6 +162,9 @@ pub(crate) fn format_token_range(
                     is_leading: opens_file,
                     tail_depth: curr_depth,
                     tail: match t.text {
+                        _ if line_break == LineBreak::ItemStart && slice.starts_line() => {
+                            Tail::Space
+                        }
                         _ if line_break.is_required() => Tail::Break,
                         ";" | "," | ")" => Tail::Attach,
                         _ => Tail::Space,
@@ -186,6 +197,11 @@ pub(crate) fn format_token_range(
             f.push_indent_structural();
         }
 
+        if let Some(column) = m.columns[global_i] {
+            let offset = ctx.extents[global_i].original.begin;
+            f.push_cell(column, SourcePlace::of(ctx.original, offset));
+        }
+
         // Post-`=` anchor capture: if the previous token was an
         // assignment operator and the gap to this token had no newline,
         // this token's emit column is the RHS-start column. Stash it
@@ -194,7 +210,10 @@ pub(crate) fn format_token_range(
             last_assign_anchor_col = if between.contains('\n') {
                 None
             } else {
-                Some(f.col)
+                Some(ChainAnchor {
+                    column: f.col,
+                    line: f.current_line(),
+                })
             };
             assign_just_seen = false;
         }
@@ -216,9 +235,10 @@ pub(crate) fn format_token_range(
         }
         if let Some(chain_id) = pending_chain_continuation.take() {
             if let Some(&start) = ternary_start_col.get(&chain_id) {
-                if start > f.col {
-                    let pad = (start - f.col) as usize;
+                if start.column > f.col {
+                    let pad = (start.column - f.col) as usize;
                     f.push_text(" ".repeat(pad));
+                    f.push_follower(start.line);
                 }
             }
         }
@@ -294,6 +314,7 @@ pub(crate) fn format_token_range(
         }
 
         if is_opener(t.text) {
+            f.nest(1);
             // `(*` is the attribute opener; it groups like a bracket for
             // the purpose of suppressing statement-continuation indent.
             stmt_stack.push(f.in_statement || (continues_row && t.text != "(*"));
@@ -301,6 +322,7 @@ pub(crate) fn format_token_range(
             f.in_statement = false;
             label_pending = 0;
         } else if is_closer(t.text) {
+            f.nest(-1);
             bracket_depth = bracket_depth.saturating_sub(1);
             if let Some(saved) = stmt_stack.pop() {
                 f.in_statement = saved;

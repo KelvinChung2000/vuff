@@ -15,11 +15,12 @@ use vuff_config::{FormatOptions, IndentStyle};
 use vuff_formatter::{FormatElement, PrintOptions};
 use vuff_sv_ast::{Parsed, SyntaxTree, Token};
 
+use crate::align::{column_cells, Column, Rows, SourcePlace};
 use crate::attribute::spans::find_attribute_spans;
 use crate::expr::{
     apostrophe_brace_mask, build_ternary_chains, call_open_paren_mask, concat_brace_masks,
-    prefix_operator_mask, select_open_bracket_mask, streaming_concat_mask, ternary_colon_mask,
-    MacroCallInfo, TernaryChainInfo,
+    prefix_operator_mask, select_open_bracket_mask, streaming_concat_mask, MacroCallInfo,
+    TernaryChainInfo,
 };
 use crate::extent::TokenExtent;
 use crate::indent_map::{chain_depth_map, cst_depth_map, place_directive_lines, DirectiveLines};
@@ -30,7 +31,10 @@ use crate::list::openers::{
 };
 use crate::list::port_columns::port_column_gaps;
 use crate::list::wrap_mask::{wrap_delimiter_masks, WrapMasks};
-use crate::stmt::{control_header_paren_mask, statement_boundary_mask, statement_reset_masks};
+use crate::punctuation::{classify_punctuation, Punctuation};
+use crate::stmt::{
+    control_header_paren_mask, line_start_mask, statement_boundary_mask, statement_reset_masks,
+};
 use crate::trivia::{ChainPosition, TriviaMap};
 
 /// Reverse index from a token's preprocessed-source byte offset to its
@@ -58,7 +62,7 @@ pub(crate) struct FormatCtxMasks {
     pub(crate) param_pound: Vec<bool>,
     pub(crate) instance_param_pound: Vec<bool>,
     pub(crate) parameter_list_paren: Vec<bool>,
-    pub(crate) is_ternary_colon: Vec<bool>,
+    pub(crate) punctuation: Punctuation,
     pub(crate) concat_open: Vec<bool>,
     pub(crate) concat_close: Vec<bool>,
     pub(crate) concat_before_open: Vec<bool>,
@@ -80,6 +84,7 @@ pub(crate) struct FormatCtxMasks {
     pub(crate) directive_lines: DirectiveLines,
     pub(crate) wrap: WrapMasks,
     pub(crate) list_layout: ListLayout,
+    pub(crate) columns: Vec<Option<Column>>,
     pub(crate) ternary_chains: TernaryChainInfo,
     pub(crate) macro_calls: MacroCallInfo,
 }
@@ -101,7 +106,8 @@ impl FormatCtxMasks {
         let param_pound = parameter_value_pound_mask(tree, tokens);
         let instance_param_pound = instance_parameter_pound_mask(tree, tokens);
         let parameter_list_paren = parameter_port_list_paren_mask(tree, tokens);
-        let is_ternary_colon = ternary_colon_mask(tree, tokens);
+        let punctuation = classify_punctuation(tree, tokens);
+        let columns = column_cells(tree, tokens, &punctuation);
         let (concat_open, concat_close, concat_before_open) = concat_brace_masks(tree, tokens);
         let apostrophe_brace = apostrophe_brace_mask(tree, tokens);
         let control_paren = control_header_paren_mask(tree, tokens);
@@ -111,7 +117,7 @@ impl FormatCtxMasks {
         let in_streaming = streaming_concat_mask(tree, tokens);
         let is_stmt_boundary = statement_boundary_mask(tree, tokens);
         let (is_stmt_reset, closes_indented_body) = statement_reset_masks(tree, tokens);
-        let mut cst_depth = cst_depth_map(tree, tokens);
+        let mut cst_depth = cst_depth_map(tree, tokens, trivia);
         let chain_depth = chain_depth_map(parsed, extents);
         let directive_lines =
             place_directive_lines(parsed, tokens, &closes_indented_body, &mut cst_depth);
@@ -121,6 +127,7 @@ impl FormatCtxMasks {
             .zip(&parameter_list_paren)
             .map(|((ports, connections), parameters)| ports || *connections || *parameters)
             .collect();
+        let starts_item = line_start_mask(tree, tokens, &closes_indented_body);
         let wrap = wrap_delimiter_masks(tokens, original, extents, trivia, &row_list_open);
         let list_layout = list_layout(
             tokens,
@@ -128,6 +135,7 @@ impl FormatCtxMasks {
             &macro_calls,
             &attr_spans,
             &row_list_open,
+            &starts_item,
             &wrap,
         );
         let ternary_chains = build_ternary_chains(tree, tokens, source);
@@ -137,7 +145,7 @@ impl FormatCtxMasks {
             param_pound,
             instance_param_pound,
             parameter_list_paren,
-            is_ternary_colon,
+            punctuation,
             concat_open,
             concat_close,
             concat_before_open,
@@ -155,6 +163,7 @@ impl FormatCtxMasks {
             directive_lines,
             wrap,
             list_layout,
+            columns,
             ternary_chains,
             macro_calls,
         }
@@ -165,6 +174,7 @@ impl FormatCtxMasks {
 pub(crate) struct FormatCtx<'a> {
     pub(crate) opts: &'a FormatOptions,
     pub(crate) source: &'a str,
+    pub(crate) original: &'a str,
     pub(crate) tokens: &'a [Token<'a>],
     pub(crate) extents: &'a [TokenExtent],
     pub(crate) tree: &'a SyntaxTree,
@@ -185,6 +195,7 @@ impl<'a> FormatCtx<'a> {
         let mut ctx = Self {
             opts,
             source: &parsed.text,
+            original: &parsed.original,
             tokens,
             extents,
             tree: &parsed.tree,
@@ -211,6 +222,9 @@ pub(crate) struct Formatter {
     pub(crate) out: Vec<FormatElement>,
     pub(crate) open_chains: Vec<u32>,
     insertions: Vec<usize>,
+    rows: Rows,
+    /// Bracket nesting since the start of the line.
+    line_nesting: i32,
     /// Best-effort tracker of the current visual column. Used by rules
     /// that need to align tokens (e.g. multi-line ternary `?`). Updated
     /// alongside every `push_*`. The pretty-printer in `vuff_formatter`
@@ -229,6 +243,8 @@ impl Formatter {
             out: Vec::with_capacity(expected_capacity),
             open_chains: Vec::new(),
             insertions: Vec::new(),
+            rows: Rows::default(),
+            line_nesting: 0,
             col: 0,
         }
     }
@@ -275,6 +291,38 @@ impl Formatter {
     pub(crate) fn push_hardline(&mut self) {
         self.col = 0;
         self.out.push(FormatElement::HardLine);
+        self.rows.start_line(self.out.len());
+        self.line_nesting = 0;
+    }
+
+    /// Opens a cell that [`Formatter::align_columns`] can pad.
+    pub(crate) fn push_cell(&mut self, column: Column, source: SourcePlace) {
+        let is_new = self.line_nesting == 0
+            && !self.rows.is_at_line_start(&self.out)
+            && self
+                .rows
+                .add_cell(column, self.out.len(), self.col as usize, source);
+        if is_new {
+            self.push_static("");
+        }
+    }
+
+    pub(crate) fn current_line(&self) -> usize {
+        self.rows.current_line()
+    }
+
+    /// Padding that grows with the cells of `line`.
+    pub(crate) fn push_follower(&mut self, line: usize) {
+        self.rows.follow(self.out.len(), line);
+        self.push_static("");
+    }
+
+    pub(crate) fn nest(&mut self, change: i32) {
+        self.line_nesting += change;
+    }
+
+    pub(crate) fn align_columns(&mut self) {
+        self.rows.align(&mut self.out);
     }
 
     pub(crate) fn push_indent_for_new_line(&mut self) {

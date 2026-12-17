@@ -14,8 +14,9 @@ pub use sv_parser::{
     ClassConstructorDeclaration, ConditionalExpression, ConstraintExpression, ConstraintSet,
     DirectiveDetail, DirectiveKind, DirectiveSpan, FunctionStatementOrNull, GenerateBlock,
     GenerateItem, IfGenerateConstruct, IfdefBranch, IfdefBranchKind, IfdefChain, IncludeDirective,
-    Locate, MacroDef, MacroDefArg, MacroUsage, ModuleItem, NodeEvent, PpRange, PreprocessedText,
-    RefNode, Statement, StatementItem, StatementOrNull, SyntaxTree,
+    Locate, MacroDef, MacroDefArg, MacroUsage, ModuleItem, NodeEvent, PackageImportDeclaration,
+    Paren, PpRange, PreprocessedText, RefNode, Statement, StatementItem, StatementOrNull,
+    SyntaxTree,
 };
 
 mod opaque_macro;

@@ -1,7 +1,7 @@
 //! Where each token sits in the preprocessed text and in the original
 //! source. The tokens of a macro expansion sit at their call site.
 
-use vuff_sv_ast::{Parsed, Token};
+use vuff_sv_ast::{PackageImportDeclaration, Parsed, RefNode, Token};
 
 use crate::expr::MacroCallInfo;
 
@@ -81,4 +81,33 @@ fn original_span(parsed: &Parsed, token: &Token<'_>, floor: usize) -> Span {
         .map_or(begin + token.len, |last_byte| last_byte + 1)
         .max(begin + 1);
     Span { begin, end }
+}
+
+/// The package imports between a design name and its ports.
+pub(crate) fn header_imports<'n>(node: &RefNode<'n>) -> &'n [PackageImportDeclaration] {
+    match node {
+        RefNode::ModuleAnsiHeader(header) => &header.nodes.4,
+        RefNode::ModuleNonansiHeader(header) => &header.nodes.4,
+        RefNode::InterfaceAnsiHeader(header) => &header.nodes.4,
+        RefNode::InterfaceNonansiHeader(header) => &header.nodes.4,
+        RefNode::ProgramAnsiHeader(header) => &header.nodes.4,
+        RefNode::ProgramNonansiHeader(header) => &header.nodes.4,
+        _ => &[],
+    }
+}
+
+pub(crate) fn first_offset<'n>(node: impl IntoIterator<Item = RefNode<'n>>) -> Option<usize> {
+    node.into_iter().find_map(|node| match node {
+        RefNode::Locate(locate) => Some(locate.offset),
+        _ => None,
+    })
+}
+
+pub(crate) fn last_offset<'n>(node: impl IntoIterator<Item = RefNode<'n>>) -> Option<usize> {
+    node.into_iter()
+        .filter_map(|node| match node {
+            RefNode::Locate(locate) => Some(locate.offset),
+            _ => None,
+        })
+        .last()
 }

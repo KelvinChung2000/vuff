@@ -4,6 +4,7 @@
 
 use vuff_formatter::FormatElement;
 
+use crate::align::Column;
 use crate::context::Formatter;
 use crate::trivia::{TriviaSegment, TriviaSlice};
 
@@ -64,14 +65,13 @@ pub(crate) fn emit_trivia_slice(
         return;
     }
 
-    let saved_depth = f.depth;
     // Comments / preserved directive lines stand outside any in-progress
     // statement. A surviving `\`define X Y` at top level leaves
     // `in_statement = true` because nothing in the token stream resets it,
     // which would over-shift the following comment by one continuation
     // indent. Suppress for the duration of this slice and restore at the
     // end.
-    let saved_in_statement = f.in_statement;
+    let saved = (f.depth, f.in_statement);
     f.in_statement = false;
     let mut last_was_inline_only = false;
 
@@ -88,6 +88,7 @@ pub(crate) fn emit_trivia_slice(
                 nl_before,
                 nl_after,
                 chain_extra,
+                ..
             }
             | TriviaSegment::BlockComment {
                 text,
@@ -101,11 +102,11 @@ pub(crate) fn emit_trivia_slice(
                 nl_after,
                 chain_extra,
             } => {
-                let depth = body_depth + *chain_extra;
                 if *nl_before {
+                    let depth = body_depth + *chain_extra;
                     place_on_fresh_line(f, is_first && layout.is_leading, depth);
-                } else if !layout.is_leading || f.col != 0 {
-                    f.push_static(" ");
+                } else {
+                    continue_line(f, seg, layout.is_leading);
                 }
                 push_multiline_text(f, text);
                 last_was_inline_only = !*nl_after;
@@ -159,8 +160,7 @@ pub(crate) fn emit_trivia_slice(
         }
     }
 
-    f.depth = saved_depth;
-    f.in_statement = saved_in_statement;
+    (f.depth, f.in_statement) = saved;
 
     if last_was_inline_only && layout.tail != Tail::Break {
         if !(slice.ends_complete() && layout.tail == Tail::Attach) {
@@ -170,7 +170,16 @@ pub(crate) fn emit_trivia_slice(
         ensure_fresh_line(f);
         f.depth = layout.tail_depth;
         f.push_indent_for_new_line();
-        f.depth = saved_depth;
+        f.depth = saved.0;
+    }
+}
+
+fn continue_line(f: &mut Formatter, segment: &TriviaSegment, opens_file: bool) {
+    if !opens_file || f.col != 0 {
+        f.push_static(" ");
+    }
+    if let TriviaSegment::LineComment { source, .. } = segment {
+        f.push_cell(Column::Comment, *source);
     }
 }
 

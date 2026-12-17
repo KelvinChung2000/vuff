@@ -141,6 +141,10 @@ fn is_block_scope_node(node: &RefNode<'_>) -> bool {
             | RefNode::CaseStatementMatches(_)
             | RefNode::CaseStatementInside(_)
             | RefNode::CaseGenerateConstruct(_)
+            | RefNode::RandcaseStatement(_)
+            | RefNode::RandsequenceStatement(_)
+            | RefNode::CombinationalBody(_)
+            | RefNode::SequentialBody(_)
     )
 }
 
@@ -167,9 +171,15 @@ fn indents_body(node: &RefNode<'_>) -> bool {
             | RefNode::SpecifyBlock(_)
             | RefNode::CheckerDeclaration(_)
             | RefNode::CovergroupDeclaration(_)
+            | RefNode::UdpDeclaration(_)
+            | RefNode::ConfigDeclaration(_)
             | RefNode::CaseStatementNormal(_)
             | RefNode::CaseStatementMatches(_)
             | RefNode::CaseStatementInside(_)
             | RefNode::CaseGenerateConstruct(_)
+            | RefNode::RandcaseStatement(_)
+            | RefNode::RandsequenceStatement(_)
+            | RefNode::CombinationalBody(_)
+            | RefNode::SequentialBody(_)
     )
 }
