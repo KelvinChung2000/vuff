@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-`vuff` is a pre-1.0 SystemVerilog formatter (and future linter) inspired by ruff/black. The CLI binary, the formatter, the linter (backed by `svlint`), and the language server (vendored from `svls`) all live in one Rust workspace and share the `vuff.toml` config.
+`vuff` is a pre-1.0 SystemVerilog formatter, linter and language server inspired by ruff/black. The CLI binary, the formatter, the linter (backed by `svlint`), and the language server (started from `svls`) all live in one Rust workspace and share the `vuff.toml` config.
 
 ## Common commands
 
@@ -18,6 +18,7 @@ cargo run -p vuff --bin vuff -- format -o out.sv path/to/file.sv   # write to a 
 cargo run -p vuff --bin vuff -- format --check rtl/
 cargo run -p vuff --bin vuff -- format --diff rtl/
 cargo run -p vuff --bin vuff -- lint rtl/
+cargo run -p vuff --bin vuff -- lint --fix --select eventlist_or rtl/
 cargo run -p vuff --bin vuff -- config show
 cargo run -p vuff --bin vuff -- server          # LSP over stdio
 cargo build --release --bin vuff                # produces target/release/vuff
@@ -36,6 +37,7 @@ cargo test --workspace
 Targeted tests (these are the ones that move when formatter rules change):
 
 ```sh
+cargo test -p vuff                                 # CLI and stdio language-server tests
 cargo test -p vuff_sv_formatter                    # all formatter tests
 cargo test -p vuff_sv_formatter --test golden -- golden_cases   # golden suite
 cargo test -p vuff_sv_formatter --test fixture_snapshots        # insta snapshots
@@ -54,13 +56,13 @@ Toolchain is pinned in `rust-toolchain.toml` (stable, rustc ≥ 1.80, with `rust
 
 Cargo workspace with one binary and six library crates under `crates/`:
 
-- `vuff` — the CLI binary (`src/main.rs`). Owns argument parsing, file walking (via `ignore`), diff printing, and dispatch into the format / lint / server / config-show subcommands. Recognized SV extensions: `.sv`, `.svh`, `.v`, `.vh`. Exit codes are `0` ok, `1` would-change (for `--check`/`--diff`), `2` error.
+- `vuff` — the CLI binary (`src/main.rs`). Owns argument parsing, file walking (`files.rs`, via `ignore`), parallel runs (`rayon`), diff printing, lint reports (`report.rs`: text, JSON, SARIF), and dispatch into the format / lint / server / config-show subcommands. Recognized SV extensions: `.sv`, `.svh`, `.v`, `.vh`. Exit codes are `0` ok, `1` would-change (for `--check`/`--diff`), `2` error.
 - `vuff_sv_ast` — wraps `sv-parser`. Provides `parse`, the canonical token stream, and `assert_roundtrip` (input bytes must reproduce from the CST before formatting begins).
 - `vuff_formatter` — generic IR + pretty-printer (`print`) used by language-specific formatters. Not SystemVerilog-aware.
 - `vuff_sv_formatter` — the SystemVerilog formatter. CST-driven token re-emitter: tokens are preserved verbatim and inter-token trivia is normalized; spacing/indent decisions come from precomputed CST masks that `verbatim.rs` applies in one pass. A new rule adds a mask; it does not add a second emitter.
 - `vuff_config` — `vuff.toml` schema, defaults, and `load_config` resolution.
-- `vuff_linter` — svlint-backed linter (currently surfaced through `vuff lint`; full lint roadmap is in `CONTRIBUTING.md`).
-- `vuff_server` — `tower-lsp` language server, vendored from `svls`. Retains its upstream MIT license at `crates/vuff_server/SVLS_LICENSE`; the rest of the workspace is Apache-2.0.
+- `vuff_linter` — svlint-backed linter. `LintSettings` (rule set, macros, include paths) is shared by the CLI and the server. `lint` makes a new svlint `Linter` for each file, because svlint keeps waiver state. `fixes.rs` builds safe fixes (`--fix`) and unsafe ones (editor only).
+- `vuff_server` — `tower-lsp` language server: diagnostics, formatting, range formatting, code actions. It reads the config again for every request. Started from `svls`; retains its upstream MIT license at `crates/vuff_server/SVLS_LICENSE`; the rest of the workspace is Apache-2.0.
 
 Workspace-wide lints in `Cargo.toml`: `unsafe_code = "forbid"` and `clippy::pedantic` at warn. Several pedantic lints are intentionally allowed (cast lints, `module_name_repetitions`, `missing_errors_doc`, etc.) — keep that allowlist tight when adding new code.
 
@@ -73,11 +75,15 @@ Workspace-wide lints in `Cargo.toml`: `unsafe_code = "forbid"` and `clippy::peda
 3. Walk up from the input path looking for `vuff.toml`
 4. Built-in defaults
 
-`[option]` holds settings that must agree between formatter and linter (`line_width`, `indent_width`, `indent_style`, `exclude`). `[format]` holds formatter-only knobs (`begin_style`, `wrap_default_nettype`). The formatter is intentionally low-config — only add a new option when one stable default cannot serve common SystemVerilog code.
+`[option]` holds settings that must agree between formatter and linter (`line_width`, `indent_width`, `indent_style`, `exclude`). `[format]` holds formatter-only knobs (`begin_style`, `wrap_default_nettype`). `[verilog]` holds `include_paths`, `defines` and `plugins` for the linter; relative paths start at the config file. `[textrules]` and `[syntaxrules]` switch svlint rules: a file that turns one on lists the whole set, a file that only turns rules off subtracts them from `DEFAULT_RULES`. Unknown sections, keys and rules are errors. The formatter is intentionally low-config — only add a new option when one stable default cannot serve common SystemVerilog code.
 
 ## Wrap policy
 
 The formatter never auto-wraps based on `line_width`. Wrap is **newline-triggered**: any delimited group `(...)`, `{...}`, `[...]` whose source bytes contain a `\n` is reformatted to the canonical hanging shape (opener on its own line, content at `depth + 1`, closer on its own line at outer `depth`); a group without an internal newline stays on one line, even if it overflows `line_width`. Long lines are the user's responsibility — they signal "wrap me" by inserting a newline. This is uniform across instance port lists, module declaration port/param lists, function call argument lists, concatenations, control-statement headers, and any other delimited expression. Instance port, parameter port and ANSI port lists also get one row per line, and ANSI port headers are aligned in columns. The mechanism: `list/wrap_mask.rs` marks the wrapped groups, `list/line_breaks.rs` the row starts and `list/port_columns.rs` the column gaps; `verbatim.rs` is the only emitter and applies them all. `gap.rs` decides the space between two tokens on one line. Internal split points written by the user are preserved (only indent is normalized). `line_width` remains in the config because the linter still uses it; the formatter ignores it.
+
+## Line and column policy
+
+`stmt/line_starts.rs` starts each declaration and statement on its own line, however the source was typed. `punctuation.rs` gives each punctuation token a `Role` from the CST and `gap.rs` turns the role into a space. `align.rs` aligns a group of rows only when two source rows share a column with different padding, so the author turns alignment on by aligning two rows. `unformatted.rs` puts the source text of `// vuff: off` regions back after emission. `preservation.rs` then compares the lexemes of source and output and refuses the output on any difference.
 
 ## Formatter testing model
 
