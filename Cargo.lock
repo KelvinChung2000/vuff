@@ -1736,7 +1736,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vuff"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap 4.6.1",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "vuff_config"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "regex",
  "serde",
@@ -1764,11 +1764,11 @@ dependencies = [
 
 [[package]]
 name = "vuff_formatter"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "vuff_linter"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "sv-parser",
  "svlint",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "vuff_server"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "enquote",
  "log",
@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "vuff_sv_ast"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "sv-parser",
  "thiserror 1.0.69",
@@ -1805,7 +1805,7 @@ dependencies = [
 
 [[package]]
 name = "vuff_sv_formatter"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "insta",
  "thiserror 1.0.69",
