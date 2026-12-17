@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use svlint::linter::Linter;
 use vuff_config::{
@@ -10,8 +11,6 @@ use vuff_config::{
 };
 use vuff_sv_ast::{Define, DefineText, ParseInputs};
 
-/// The rules that run when neither the config file nor the command line
-/// names one. Each points at a probable bug, not at a style.
 pub const DEFAULT_RULES: [&str; 13] = [
     "action_block_with_side_effect",
     "blocking_assignment_in_always_at_edge",
@@ -27,6 +26,28 @@ pub const DEFAULT_RULES: [&str; 13] = [
     "parameter_default_value",
     "procedural_continuous_assignment",
 ];
+
+const RULE_SECTIONS: [&str; 2] = ["textrules", "syntaxrules"];
+const SET_BY_VUFF: [&str; 3] = ["textwidth", "indent", "exclude_paths"];
+
+struct BaseSvlint {
+    table: toml::Table,
+    known_rules: BTreeSet<String>,
+}
+
+fn base_svlint() -> &'static BaseSvlint {
+    static CACHE: OnceLock<BaseSvlint> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let table = toml::Table::try_from(svlint::config::Config::new())
+            .expect("svlint config is a TOML table");
+        let known_rules = RULE_SECTIONS
+            .iter()
+            .filter_map(|s| table[*s].as_table())
+            .flat_map(|r| r.keys().cloned())
+            .collect();
+        BaseSvlint { table, known_rules }
+    })
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum LintConfigError {
@@ -45,12 +66,9 @@ pub enum LintConfigError {
     },
 }
 
-/// What the command line adds to `vuff.toml`.
 #[derive(Debug, Default, Clone)]
 pub struct Overrides {
-    /// Replaces the rule set of the config file.
     pub select: Vec<String>,
-    /// Removes rules from the set.
     pub ignore: Vec<String>,
     pub include_paths: Vec<PathBuf>,
     pub defines: Vec<MacroDefinition>,
@@ -59,10 +77,8 @@ pub struct Overrides {
 #[derive(Debug, Clone)]
 pub struct LintSettings {
     pub exclude: PathFilter,
-    /// Whether the language server publishes lint findings.
     pub enabled: bool,
     pub source: ConfigSource,
-    /// The active rules of `[textrules]` and `[syntaxrules]`.
     rules: BTreeMap<&'static str, BTreeSet<String>>,
     config: svlint::config::Config,
     verilog: VerilogSection,
@@ -75,27 +91,49 @@ impl LintSettings {
         search_start: &Path,
         overrides: &Overrides,
     ) -> Result<Self, LintConfigError> {
-        let config = vuff_config::load_config(explicit, env_override, search_start)?;
-        Self::resolve(config, overrides)
+        Self::resolve(
+            vuff_config::load_config(explicit, env_override, search_start)?,
+            overrides,
+        )
     }
 
-    /// Reject a rule or an `[option]` key that `svlint` does not have.
+    /// Fast validation of rules and `[option]` keys without building a full `svlint::Config`.
+    pub fn validate(config: &ResolvedConfig) -> Result<(), LintConfigError> {
+        let base = base_svlint();
+        if let Some(rule) = config.rules.keys().find(|r| !base.known_rules.contains(*r)) {
+            return Err(LintConfigError::UnknownRule(rule.clone()));
+        }
+        let opts = base.table["option"].as_table().expect("option table");
+        if !config.lint_options.is_empty() {
+            let mut copy = opts.clone();
+            set_options(&mut copy, config)?;
+            let mut full = base.table.clone();
+            full.insert("option".to_owned(), toml::Value::Table(copy));
+            let _: svlint::config::Config = full.try_into()?;
+        }
+        Ok(())
+    }
+
     pub fn resolve(config: ResolvedConfig, overrides: &Overrides) -> Result<Self, LintConfigError> {
-        let mut svlint_config = toml::Table::try_from(svlint::config::Config::new())
-            .expect("the svlint config is a TOML table");
-        let active = active_rules(&known_rules(&svlint_config), &config.rules, overrides)?;
+        let base = base_svlint();
+        let active = active_rules(&base.known_rules, &config.rules, overrides)?;
+        let mut svlint_config = base.table.clone();
         let mut rules: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
         for section in RULE_SECTIONS {
-            for (rule, enabled) in table_mut(&mut svlint_config, section) {
-                let is_active = active.contains(rule);
-                *enabled = toml::Value::Boolean(is_active);
-                if is_active {
+            for (rule, enabled) in svlint_config[section].as_table_mut().expect("rule table") {
+                let on = active.contains(rule);
+                *enabled = toml::Value::Boolean(on);
+                if on {
                     rules.entry(section).or_default().insert(rule.clone());
                 }
             }
         }
-        set_options(table_mut(&mut svlint_config, "option"), &config)?;
-
+        set_options(
+            svlint_config["option"]
+                .as_table_mut()
+                .expect("option table"),
+            &config,
+        )?;
         let mut verilog = config.verilog;
         verilog
             .include_paths
@@ -111,9 +149,8 @@ impl LintSettings {
         })
     }
 
-    /// The active rules by the `vuff.toml` section that switches them.
     pub fn rules(&self) -> impl Iterator<Item = (&str, &BTreeSet<String>)> {
-        self.rules.iter().map(|(section, rules)| (*section, rules))
+        self.rules.iter().map(|(s, r)| (*s, r))
     }
 
     #[must_use]
@@ -121,8 +158,6 @@ impl LintSettings {
         &self.verilog
     }
 
-    /// A linter with no state from an earlier file. `svlint` keeps the
-    /// `/* svlint off */` switches and the rule state between files.
     pub(crate) fn linter(&self) -> Result<Linter, LintConfigError> {
         let mut linter = Linter::new(self.config.clone());
         for path in &self.verilog.plugins {
@@ -136,10 +171,20 @@ impl LintSettings {
         Ok(linter)
     }
 
-    /// The directory of `path` is searched before the configured ones.
     pub(crate) fn parse_inputs(&self, path: &Path) -> ParseInputs {
         ParseInputs {
-            defines: self.verilog.defines.iter().map(define).collect(),
+            defines: self
+                .verilog
+                .defines
+                .iter()
+                .map(|d| {
+                    let text = d.text.clone().map(|t| DefineText::new(t, None));
+                    (
+                        d.name.clone(),
+                        Some(Define::new(d.name.clone(), Vec::new(), text)),
+                    )
+                })
+                .collect(),
             include_paths: path
                 .parent()
                 .map(Path::to_path_buf)
@@ -150,45 +195,32 @@ impl LintSettings {
     }
 }
 
-const RULE_SECTIONS: [&str; 2] = ["textrules", "syntaxrules"];
-
-fn table_mut<'a>(config: &'a mut toml::Table, section: &str) -> &'a mut toml::Table {
-    config[section]
-        .as_table_mut()
-        .expect("every svlint section is a table")
-}
-
-fn known_rules(svlint_config: &toml::Table) -> BTreeSet<String> {
-    RULE_SECTIONS
-        .iter()
-        .filter_map(|section| svlint_config[*section].as_table())
-        .flat_map(|rules| rules.keys().cloned())
-        .collect()
-}
-
-/// A config file that turns a rule on lists the whole set. One that only
-/// turns rules off removes them from [`DEFAULT_RULES`].
 fn active_rules(
     known: &BTreeSet<String>,
     switches: &RuleSwitches,
     overrides: &Overrides,
 ) -> Result<BTreeSet<String>, LintConfigError> {
-    let mut named = switches
+    if let Some(rule) = switches
         .keys()
         .chain(&overrides.select)
-        .chain(&overrides.ignore);
-    if let Some(rule) = named.find(|rule| !known.contains(*rule)) {
+        .chain(&overrides.ignore)
+        .find(|r| !known.contains(*r))
+    {
         return Err(LintConfigError::UnknownRule(rule.clone()));
     }
     let mut rules: BTreeSet<String> = if !overrides.select.is_empty() {
         overrides.select.iter().cloned().collect()
     } else if switches.values().any(|&on| on) {
-        let on = switches.iter().filter(|(_, &on)| on);
-        on.map(|(rule, _)| rule.clone()).collect()
+        switches
+            .iter()
+            .filter(|&(_, &on)| on)
+            .map(|(r, _)| r.clone())
+            .collect()
     } else {
-        let defaults = DEFAULT_RULES.map(str::to_owned).into_iter();
-        defaults
-            .filter(|rule| !switches.contains_key(rule))
+        DEFAULT_RULES
+            .into_iter()
+            .filter(|r| !switches.contains_key(*r))
+            .map(str::to_owned)
             .collect()
     };
     for rule in &overrides.ignore {
@@ -197,33 +229,22 @@ fn active_rules(
     Ok(rules)
 }
 
-/// The names that `vuff` sets itself are rejected like unknown ones.
-fn set_options(
-    svlint_options: &mut toml::Table,
-    config: &ResolvedConfig,
-) -> Result<(), LintConfigError> {
-    const SET_BY_VUFF: [&str; 3] = ["textwidth", "indent", "exclude_paths"];
-
-    for (key, value) in &config.lint_options {
-        if SET_BY_VUFF.contains(&key.as_str()) || !svlint_options.contains_key(key) {
-            return Err(LintConfigError::UnknownOption(key.clone()));
+fn set_options(opts: &mut toml::Table, config: &ResolvedConfig) -> Result<(), LintConfigError> {
+    for (k, v) in &config.lint_options {
+        if SET_BY_VUFF.contains(&k.as_str()) || !opts.contains_key(k) {
+            return Err(LintConfigError::UnknownOption(k.clone()));
         }
-        svlint_options.insert(key.clone(), value.clone());
+        opts.insert(k.clone(), v.clone());
     }
-    for (key, value) in [
-        ("textwidth", i64::from(config.options.line_width)),
-        ("indent", i64::from(config.options.indent_width)),
-    ] {
-        svlint_options.insert(key.to_owned(), toml::Value::Integer(value));
-    }
+    opts.insert(
+        "textwidth".to_owned(),
+        toml::Value::Integer(i64::from(config.options.line_width)),
+    );
+    opts.insert(
+        "indent".to_owned(),
+        toml::Value::Integer(i64::from(config.options.indent_width)),
+    );
     Ok(())
-}
-
-fn define(definition: &MacroDefinition) -> (String, Option<Define>) {
-    let MacroDefinition { name, text } = definition;
-    let text = text.clone().map(|text| DefineText::new(text, None));
-    let define = Define::new(name.clone(), Vec::new(), text);
-    (name.clone(), Some(define))
 }
 
 #[cfg(test)]
@@ -239,9 +260,11 @@ mod tests {
 
     #[test]
     fn the_rule_set_follows_the_config_and_the_command_line() {
-        let without = |removed: &str| -> Vec<&str> {
-            let kept = DEFAULT_RULES.into_iter().filter(|rule| *rule != removed);
-            kept.collect()
+        let without = |rm: &str| {
+            DEFAULT_RULES
+                .into_iter()
+                .filter(|r| *r != rm)
+                .collect::<Vec<_>>()
         };
         for (src, select, ignore, expected) in [
             ("", vec![], vec![], DEFAULT_RULES.to_vec()),
@@ -293,8 +316,8 @@ mod tests {
                 ignore: ignore.into_iter().map(str::to_owned).collect(),
                 ..Overrides::default()
             };
-            let settings = settings(src, &overrides).unwrap();
-            let rules: Vec<&String> = settings.rules().flat_map(|(_, rules)| rules).collect();
+            let s = settings(src, &overrides).unwrap();
+            let rules: Vec<&String> = s.rules().flat_map(|(_, r)| r).collect();
             assert_eq!(rules, expected, "{src}");
         }
     }
@@ -310,7 +333,7 @@ mod tests {
             ..Overrides::default()
         };
         let none = Overrides::default();
-        for (src, overrides, message) in [
+        for (src, ov, msg) in [
             (
                 "[syntaxrules]\ncase_defalt = false",
                 &none,
@@ -329,21 +352,21 @@ mod tests {
                 "unknown option `textwidth`",
             ),
         ] {
-            let error = settings(src, overrides).unwrap_err().to_string();
-            assert!(error.starts_with(message), "{src}: {error}");
+            let err = settings(src, ov).unwrap_err().to_string();
+            assert!(err.starts_with(msg), "{src}: {err}");
         }
     }
 
     #[test]
     fn shared_options_reach_svlint() {
-        let settings = settings(
+        let s = settings(
             "[option]\nline_width = 120\nindent_width = 4\nprefix_input = \"in_\"\nlinter = false",
             &Overrides::default(),
         )
         .unwrap();
-        assert_eq!(settings.config.option.textwidth, 120);
-        assert_eq!(settings.config.option.indent, 4);
-        assert_eq!(settings.config.option.prefix_input, "in_");
-        assert!(!settings.enabled);
+        assert_eq!(s.config.option.textwidth, 120);
+        assert_eq!(s.config.option.indent, 4);
+        assert_eq!(s.config.option.prefix_input, "in_");
+        assert!(!s.enabled);
     }
 }

@@ -1,4 +1,4 @@
-//! `vuff.toml` loader: the schema of every section and the search for the file.
+//! `vuff.toml` loader: schema, defaults, and walk-up discovery.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -8,6 +8,9 @@ use std::str::FromStr;
 
 use regex::Regex;
 use serde::Deserialize;
+
+pub const CONFIG_FILE_NAME: &str = "vuff.toml";
+pub type RuleSwitches = BTreeMap<String, bool>;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -24,12 +27,6 @@ pub enum BeginStyle {
     Allman,
 }
 
-pub const CONFIG_FILE_NAME: &str = "vuff.toml";
-
-/// Rule name to on or off, as written in the file.
-pub type RuleSwitches = BTreeMap<String, bool>;
-
-/// Raw on-disk shape of `vuff.toml`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VuffConfigFile {
@@ -50,45 +47,23 @@ pub struct OptionSection {
     pub line_width: Option<u16>,
     pub indent_width: Option<u8>,
     pub indent_style: Option<IndentStyle>,
-    /// Regular expressions matched against each path as the user gave it,
-    /// with `/` separators and without a leading `./`.
-    /// `vuff format` and `vuff lint` both skip a file that matches one.
     pub exclude: Option<Vec<String>>,
-    /// Whether the language server publishes lint findings.
     pub linter: Option<bool>,
     #[serde(flatten)]
     other: toml::Table,
 }
 
-/// What the parser needs to know about the project around one file.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerilogSection {
-    /// Directories searched for `` `include `` files. A relative path starts
-    /// at the directory of the config file.
     #[serde(default)]
     pub include_paths: Vec<PathBuf>,
-    /// Macros defined for every file, as `NAME` or `NAME=text`.
     #[serde(default)]
     pub defines: Vec<MacroDefinition>,
-    /// Shared libraries with extra `svlint` rules. A relative path starts at
-    /// the directory of the config file.
     #[serde(default)]
     pub plugins: Vec<PathBuf>,
 }
 
-impl VerilogSection {
-    fn relative_to(self, directory: &Path) -> Self {
-        let resolve = |paths: Vec<PathBuf>| paths.iter().map(|path| directory.join(path)).collect();
-        Self {
-            include_paths: resolve(self.include_paths),
-            defines: self.defines,
-            plugins: resolve(self.plugins),
-        }
-    }
-}
-
-/// A macro given as `NAME` or `NAME=text`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct MacroDefinition {
@@ -100,16 +75,15 @@ impl FromStr for MacroDefinition {
     type Err = ConfigError;
 
     fn from_str(definition: &str) -> Result<Self, Self::Err> {
-        let (name, text) = match definition.split_once('=') {
-            Some((name, text)) => (name, Some(text.to_owned())),
-            None => (definition, None),
-        };
-        let is_identifier = !name.starts_with(|c: char| c.is_ascii_digit() || c == '$')
-            && !name.is_empty()
+        let (name, text) = definition
+            .split_once('=')
+            .map_or((definition, None), |(n, t)| (n, Some(t.to_owned())));
+        let valid = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit() || c == '$')
             && name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'));
-        if !is_identifier {
+        if !valid {
             return Err(ConfigError::InvalidMacro(definition.to_owned()));
         }
         Ok(Self {
@@ -122,16 +96,15 @@ impl FromStr for MacroDefinition {
 impl fmt::Display for MacroDefinition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.name)?;
-        match &self.text {
-            Some(text) => write!(f, "={text}"),
-            None => Ok(()),
+        if let Some(text) = &self.text {
+            write!(f, "={text}")?;
         }
+        Ok(())
     }
 }
 
 impl TryFrom<String> for MacroDefinition {
     type Error = ConfigError;
-
     fn try_from(definition: String) -> Result<Self, Self::Error> {
         definition.parse()
     }
@@ -145,17 +118,12 @@ pub struct FormatSection {
     other: toml::Table,
 }
 
-/// Resolved options — every field defaulted, ready for the formatter to read.
 #[derive(Debug, Clone, Copy)]
 pub struct FormatOptions {
     pub line_width: u16,
     pub indent_width: u8,
     pub indent_style: IndentStyle,
     pub begin_style: BeginStyle,
-    /// When true, every `module … endmodule` gets wrapped with
-    /// `` `default_nettype none `` above and `` `default_nettype wire ``
-    /// below. Idempotent: if the directives are already present the
-    /// wrap is skipped.
     pub wrap_default_nettype: bool,
 }
 
@@ -210,7 +178,6 @@ pub enum ConfigError {
     InvalidMacro(String),
 }
 
-/// The files that `[option].exclude` removes from a run.
 #[derive(Debug, Clone, Default)]
 pub struct PathFilter {
     patterns: Vec<Regex>,
@@ -218,18 +185,25 @@ pub struct PathFilter {
 
 impl PathFilter {
     pub fn new(patterns: &[String]) -> Result<Self, ConfigError> {
-        let patterns = patterns
-            .iter()
-            .map(|pattern| Regex::new(pattern))
-            .collect::<Result<_, _>>()?;
-        Ok(Self { patterns })
+        Ok(Self {
+            patterns: patterns
+                .iter()
+                .map(|p| Regex::new(p))
+                .collect::<Result<_, _>>()?,
+        })
     }
 
     #[must_use]
     pub fn excludes(&self, path: &Path) -> bool {
-        let path = path.strip_prefix(".").unwrap_or(path);
-        let path = path.to_string_lossy().replace(MAIN_SEPARATOR, "/");
-        self.patterns.iter().any(|pattern| pattern.is_match(&path))
+        if self.patterns.is_empty() {
+            return false;
+        }
+        let path = path
+            .strip_prefix(".")
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace(MAIN_SEPARATOR, "/");
+        self.patterns.iter().any(|p| p.is_match(&path))
     }
 
     pub fn patterns(&self) -> impl Iterator<Item = &str> {
@@ -237,17 +211,13 @@ impl PathFilter {
     }
 }
 
-/// Resolved view of a config load — the options plus where they came from.
 #[derive(Debug, Clone)]
 pub struct ResolvedConfig {
     pub options: FormatOptions,
     pub exclude: PathFilter,
     pub verilog: VerilogSection,
-    /// `[textrules]` and `[syntaxrules]` together.
     pub rules: RuleSwitches,
-    /// `[option]` entries that only the linter can recognise.
     pub lint_options: toml::Table,
-    /// Whether the language server publishes lint findings.
     pub linter: bool,
     pub source: ConfigSource,
 }
@@ -258,36 +228,29 @@ pub enum ConfigSource {
     File(PathBuf),
 }
 
-/// Walk up from `start` looking for `vuff.toml`. If `start` is not a
-/// directory, the search begins in its parent directory.
 pub fn find_config_file(start: &Path) -> Result<Option<PathBuf>, ConfigError> {
     Ok(search_directory(start)?
         .ancestors()
-        .map(|ancestor| ancestor.join(CONFIG_FILE_NAME))
-        .find(|candidate| candidate.is_file()))
+        .map(|a| a.join(CONFIG_FILE_NAME))
+        .find(|p| p.is_file()))
 }
 
 fn search_directory(start: &Path) -> Result<PathBuf, ConfigError> {
-    let directory = if start.is_dir() {
+    let dir = if start.is_dir() {
         start
     } else {
-        match start.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        }
+        start
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
     };
-    directory
-        .canonicalize()
+    dir.canonicalize()
         .map_err(|reason| ConfigError::SearchStart {
-            directory: directory.to_path_buf(),
+            directory: dir.to_path_buf(),
             reason,
         })
 }
 
-/// Decide which config file applies.
-///
-/// Order: explicit `--config` > `VUFF_CONFIG` env > walk-up discovery > defaults.
-/// `search_start` is where walk-up begins (an input path, or the cwd).
 pub fn resolve_source(
     explicit: Option<&Path>,
     env_override: Option<&OsStr>,
@@ -303,7 +266,6 @@ pub fn resolve_source(
     Ok(find_config_file(search_start)?.map_or(ConfigSource::Defaults, ConfigSource::File))
 }
 
-/// Parse and validate the text of a `vuff.toml`.
 pub fn parse_config(src: &str) -> Result<VuffConfigFile, ConfigError> {
     let cfg: VuffConfigFile = toml::from_str(src)?;
     if let Some(key) = cfg.format.other.keys().next() {
@@ -318,14 +280,13 @@ pub fn parse_config(src: &str) -> Result<VuffConfigFile, ConfigError> {
     Ok(cfg)
 }
 
-/// Load the config from the file that [`resolve_source`] picks.
 pub fn load_config(
     explicit: Option<&Path>,
     env_override: Option<&OsStr>,
     search_start: &Path,
 ) -> Result<ResolvedConfig, ConfigError> {
     let source = resolve_source(explicit, env_override, search_start)?;
-    let (file, directory) = match &source {
+    let (file, dir) = match &source {
         ConfigSource::Defaults => (VuffConfigFile::default(), PathBuf::new()),
         ConfigSource::File(path) => (
             parse_config(&std::fs::read_to_string(path)?)?,
@@ -335,10 +296,15 @@ pub fn load_config(
     let options = FormatOptions::resolve(&file.option, &file.format);
     let mut rules = file.textrules;
     rules.extend(file.syntaxrules);
+    let resolve_paths = |ps: Vec<PathBuf>| ps.iter().map(|p| dir.join(p)).collect();
     Ok(ResolvedConfig {
         options,
         exclude: PathFilter::new(file.option.exclude.as_deref().unwrap_or_default())?,
-        verilog: file.verilog.relative_to(&directory),
+        verilog: VerilogSection {
+            include_paths: resolve_paths(file.verilog.include_paths),
+            defines: file.verilog.defines,
+            plugins: resolve_paths(file.verilog.plugins),
+        },
         rules,
         lint_options: file.option.other,
         linter: file.option.linter.unwrap_or(true),
@@ -382,8 +348,10 @@ mod tests {
     #[test]
     fn unknown_sections_are_rejected() {
         for section in ["lint", "formatter", "verilog.include"] {
-            let src = format!("[{section}]\n");
-            assert!(parse_config(&src).is_err(), "{section}");
+            assert!(
+                parse_config(&format!("[{section}]\n")).is_err(),
+                "{section}"
+            );
         }
     }
 
@@ -442,18 +410,15 @@ mod tests {
     #[test]
     fn defaults_when_empty() {
         let cfg: VuffConfigFile = toml::from_str("").unwrap();
-        let opts = FormatOptions::resolve(&cfg.option, &cfg.format);
-        assert_eq!(opts.line_width, 100);
+        assert_eq!(
+            FormatOptions::resolve(&cfg.option, &cfg.format).line_width,
+            100
+        );
     }
 
     #[test]
     fn shared_options_apply_to_formatting() {
-        let src = r#"
-            [option]
-            line_width = 88
-            indent_width = 4
-            indent_style = "tabs"
-        "#;
+        let src = "[option]\nline_width = 88\nindent_width = 4\nindent_style = \"tabs\"\n";
         let cfg: VuffConfigFile = toml::from_str(src).unwrap();
         let opts = FormatOptions::resolve(&cfg.option, &cfg.format);
         assert_eq!(opts.line_width, 88);
@@ -463,15 +428,7 @@ mod tests {
 
     #[test]
     fn shared_options_are_not_allowed_in_format_section() {
-        let src = r#"
-            [option]
-            line_width = 88
-            indent_width = 4
-            indent_style = "tabs"
-
-            [format]
-            line_width = 120
-        "#;
+        let src = "[option]\nline_width = 88\n[format]\nline_width = 120\n";
         assert!(matches!(
             parse_config(src),
             Err(ConfigError::SharedOptionInFormat(key)) if key == "line_width"
@@ -488,13 +445,14 @@ mod tests {
             "[option]\nline_width = 77\n",
         )
         .unwrap();
-        let found = find_config_file(&nested).unwrap().unwrap();
         assert_eq!(
-            found,
+            find_config_file(&nested).unwrap().unwrap(),
             root.path().canonicalize().unwrap().join(CONFIG_FILE_NAME)
         );
-        let resolved = load_config(None, None, &nested).unwrap();
-        assert_eq!(resolved.options.line_width, 77);
+        assert_eq!(
+            load_config(None, None, &nested).unwrap().options.line_width,
+            77
+        );
     }
 
     #[test]
@@ -523,20 +481,27 @@ mod tests {
             "[option]\nline_width = 50\n",
         )
         .unwrap();
-        let override_file = root.path().join("other.toml");
-        std::fs::write(&override_file, "[option]\nline_width = 200\n").unwrap();
-        let r = load_config(Some(&override_file), None, root.path()).unwrap();
-        assert_eq!(r.options.line_width, 200);
+        let other = root.path().join("other.toml");
+        std::fs::write(&other, "[option]\nline_width = 200\n").unwrap();
+        assert_eq!(
+            load_config(Some(&other), None, root.path())
+                .unwrap()
+                .options
+                .line_width,
+            200
+        );
     }
 
     #[test]
     fn missing_explicit_errors() {
-        let r = load_config(
-            Some(std::path::Path::new("/does/not/exist.toml")),
-            None,
-            std::path::Path::new("."),
-        );
-        assert!(matches!(r, Err(ConfigError::NotFound(_))));
+        assert!(matches!(
+            load_config(
+                Some(Path::new("/does/not/exist.toml")),
+                None,
+                Path::new(".")
+            ),
+            Err(ConfigError::NotFound(_))
+        ));
     }
 
     #[test]

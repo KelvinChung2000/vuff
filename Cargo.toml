@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/vuff",
-    "crates/vuff_formatter",
     "crates/vuff_sv_ast",
     "crates/vuff_sv_formatter",
     "crates/vuff_config",
@@ -18,7 +17,6 @@ license = "Apache-2.0"
 repository = "https://github.com/KelvinChung2000/vuff"
 
 [workspace.dependencies]
-vuff_formatter = { path = "crates/vuff_formatter" }
 vuff_sv_ast = { path = "crates/vuff_sv_ast" }
 vuff_sv_formatter = { path = "crates/vuff_sv_formatter" }
 vuff_config = { path = "crates/vuff_config" }
@@ -50,6 +48,9 @@ sv-parser-pp = { git = "https://github.com/KelvinChung2000/sv-parser", branch = 
 sv-parser-syntaxtree = { git = "https://github.com/KelvinChung2000/sv-parser", branch = "master" }
 sv-parser-error = { git = "https://github.com/KelvinChung2000/sv-parser", branch = "master" }
 sv-parser-parser = { git = "https://github.com/KelvinChung2000/sv-parser", branch = "master" }
+
+[profile.release]
+lto = "thin"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

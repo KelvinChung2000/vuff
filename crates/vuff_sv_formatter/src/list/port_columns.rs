@@ -1,11 +1,13 @@
-//! Column alignment of a wrapped ANSI port list: direction, type, packed
-//! dimension, name. A row takes part when its header sits on one line of
-//! its own without comments. Other rows keep their normal spacing.
+//! Column widths of direction, type and packed range in ANSI port lists.
 
-use vuff_sv_ast::{NodeEvent, RefNode, SyntaxTree, Token};
+use std::ops::Range;
 
-use crate::context::FormatCtx;
-use crate::tokens::delimiters::{is_closer, is_opener};
+use vuff_sv_ast::{RefNode, Token};
+
+use crate::analyze::{Analysis, Leave, Rule, Walk};
+use crate::flags::F_PORT_PACKED;
+use crate::gap::{gap_between, is_closer, is_opener, token_text, Gap};
+use crate::trivia::{first_offset, PrepData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PortColumn {
@@ -14,206 +16,205 @@ enum PortColumn {
     Packed,
     Name,
 }
+
 type PortHeader = Vec<(usize, Option<PortColumn>)>;
 
-#[derive(Debug, Clone, Copy)]
-struct Cell {
-    column: PortColumn,
-    first: usize,
-    last: usize,
+#[derive(Default)]
+pub(crate) struct PortColumns {
+    list_depth: u32,
+    lists: Vec<Vec<PortHeader>>,
+    in_header: bool,
+    column: Option<PortColumn>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PackedRange {
-    open: usize,
-    colon: usize,
-    close: usize,
-}
-
-#[derive(Debug, Default)]
-struct Widths {
-    direction: usize,
-    ty: usize,
-    high_bound: usize,
-    packed: usize,
-}
-pub(crate) fn port_column_gaps(ctx: &FormatCtx<'_>) -> Vec<Option<usize>> {
-    let mut gaps = vec![None; ctx.tokens.len()];
-    for list in port_headers(ctx.tree, ctx.tokens) {
-        let rows: Vec<Vec<Cell>> = list
-            .iter()
-            .filter_map(|header| aligned_cells(ctx, header))
-            .collect();
-        let widths = Widths::of(ctx, &rows);
-        for row in &rows {
-            place_row(ctx, row, &widths, &mut gaps);
-        }
-    }
-    gaps
-}
-
-fn port_headers(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<Vec<PortHeader>> {
-    let mut lists: Vec<Vec<PortHeader>> = Vec::new();
-    let mut in_header = false;
-    let mut column: Option<PortColumn> = None;
-
-    for event in tree.into_iter().event() {
-        match event {
-            NodeEvent::Enter(RefNode::ListOfPortDeclarations(_)) => lists.push(Vec::new()),
-            NodeEvent::Enter(RefNode::AnsiPortDeclaration(_)) => {
-                if let Some(list) = lists.last_mut() {
+impl Rule for PortColumns {
+    fn enter(&mut self, w: &mut Walk<'_>, node: &RefNode<'_>) -> Leave {
+        match node {
+            RefNode::ListOfPortDeclarations(_) => {
+                self.list_depth += 1;
+                self.lists.push(Vec::new());
+            }
+            RefNode::AnsiPortDeclaration(_) => {
+                if let Some(list) = self.lists.last_mut() {
                     list.push(PortHeader::new());
                 }
-                in_header = true;
-                column = None;
+                self.in_header = true;
+                self.column = None;
             }
-            NodeEvent::Leave(RefNode::AnsiPortDeclaration(_)) => in_header = false,
-            NodeEvent::Enter(RefNode::PortDirection(_)) => column = Some(PortColumn::Direction),
-            NodeEvent::Enter(
-                RefNode::NetPortType(_)
-                | RefNode::VariablePortType(_)
-                | RefNode::InterfacePortHeader(_),
-            )
-            | NodeEvent::Leave(RefNode::PackedDimension(_)) => column = Some(PortColumn::Type),
-            NodeEvent::Enter(RefNode::PackedDimension(_)) => column = Some(PortColumn::Packed),
-            NodeEvent::Enter(RefNode::PortIdentifier(_)) => column = Some(PortColumn::Name),
-            NodeEvent::Leave(
-                RefNode::PortDirection(_)
-                | RefNode::NetPortType(_)
-                | RefNode::VariablePortType(_)
-                | RefNode::InterfacePortHeader(_),
-            ) => column = None,
-            NodeEvent::Enter(RefNode::Locate(loc)) if in_header => {
-                let token = tokens.binary_search_by_key(&loc.offset, |t| t.offset);
-                let header = lists.last_mut().and_then(|list| list.last_mut());
-                if let (Ok(i), Some(header)) = (token, header) {
-                    header.push((i, column));
-                    in_header = column != Some(PortColumn::Name);
+            RefNode::PortDirection(_) => self.column = Some(PortColumn::Direction),
+            RefNode::NetPortType(_)
+            | RefNode::VariablePortType(_)
+            | RefNode::InterfacePortHeader(_) => self.column = Some(PortColumn::Type),
+            RefNode::PackedDimension(d) => {
+                self.column = Some(PortColumn::Packed);
+                if self.list_depth > 0 {
+                    w.set_flag(first_offset(*d), F_PORT_PACKED);
                 }
             }
+            RefNode::PortIdentifier(_) => {
+                self.column = Some(PortColumn::Name);
+                return Leave::Skip;
+            }
+            _ => return Leave::Skip,
+        }
+        Leave::Call
+    }
+
+    fn token(&mut self, _: &mut Walk<'_>, index: usize) {
+        if !self.in_header {
+            return;
+        }
+        if let Some(header) = self.lists.last_mut().and_then(|list| list.last_mut()) {
+            header.push((index, self.column));
+            self.in_header = self.column != Some(PortColumn::Name);
+        }
+    }
+
+    fn leave(&mut self, _: &mut Walk<'_>, node: &RefNode<'_>, _: Range<usize>) {
+        match node {
+            RefNode::ListOfPortDeclarations(_) => self.list_depth -= 1,
+            RefNode::AnsiPortDeclaration(_) => self.in_header = false,
+            RefNode::PackedDimension(_) => self.column = Some(PortColumn::Type),
+            RefNode::PortDirection(_)
+            | RefNode::NetPortType(_)
+            | RefNode::VariablePortType(_)
+            | RefNode::InterfacePortHeader(_) => self.column = None,
             _ => {}
         }
     }
-    lists
 }
 
-fn aligned_cells(ctx: &FormatCtx<'_>, header: &PortHeader) -> Option<Vec<Cell>> {
-    let mut cells: Vec<Cell> = Vec::new();
-    let emitted = header
-        .iter()
-        .filter(|(i, _)| !ctx.masks.macro_calls.skip_tok.contains(i))
-        .skip_while(|(_, column)| column.is_none());
-    for &(i, column) in emitted {
-        let column = column?;
-        match cells.last_mut() {
-            None if !starts_line(ctx, i) => return None,
-            Some(_) if !ctx.trivia.slices[i].is_inline_blank() => return None,
-            Some(cell) if cell.column > column => return None,
-            Some(cell) if cell.column == column => cell.last = i,
-            _ => cells.push(Cell {
-                column,
-                first: i,
-                last: i,
-            }),
-        }
-    }
-    (cells.last()?.column == PortColumn::Name).then_some(cells)
-}
-
-fn starts_line(ctx: &FormatCtx<'_>, i: usize) -> bool {
-    ctx.masks.list_layout.line_breaks[i].is_required() || ctx.trivia.slices[i].ends_line()
-}
-
-impl Widths {
-    fn of(ctx: &FormatCtx<'_>, rows: &[Vec<Cell>]) -> Self {
-        let mut widths = Self::default();
-        let mut low_bound = 0;
-        for cell in rows.iter().flatten() {
-            let width = ctx.inline_width(cell.first, cell.last);
-            match cell.column {
-                PortColumn::Direction => widths.direction = widths.direction.max(width),
-                PortColumn::Type => widths.ty = widths.ty.max(width),
-                PortColumn::Packed => match PackedRange::of(ctx, cell) {
-                    Some(range) => {
-                        widths.high_bound = widths.high_bound.max(range.high_bound_width(ctx));
-                        low_bound = low_bound.max(range.low_bound_width(ctx));
+impl PortColumns {
+    pub(crate) fn gaps(
+        &self,
+        tokens: &[Token<'_>],
+        prep: &PrepData<'_>,
+        a: &Analysis,
+    ) -> Vec<Option<usize>> {
+        let mut gaps = vec![None; tokens.len()];
+        for list in &self.lists {
+            let rows: Vec<Vec<(PortColumn, usize, usize)>> = list
+                .iter()
+                .filter_map(|h| aligned_cells(prep, a, h))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let (mut dir_w, mut ty_w, mut hi_w, mut lo_w, mut pk_w) = (0, 0, 0, 0, 0);
+            for &(col, first, last) in rows.iter().flatten() {
+                let w = inline_width(tokens, prep, a, first, last);
+                match col {
+                    PortColumn::Direction => dir_w = dir_w.max(w),
+                    PortColumn::Type => ty_w = ty_w.max(w),
+                    PortColumn::Packed => match packed_colon(tokens, prep, first, last) {
+                        Some(c) => {
+                            hi_w = hi_w.max(inline_width(tokens, prep, a, first + 1, c - 1));
+                            lo_w = lo_w.max(inline_width(tokens, prep, a, c + 1, last - 1));
+                        }
+                        None => pk_w = pk_w.max(w),
+                    },
+                    PortColumn::Name => {}
+                }
+            }
+            if hi_w > 0 {
+                pk_w = pk_w.max(3 + hi_w + lo_w);
+            }
+            let cols = [
+                (PortColumn::Direction, dir_w),
+                (PortColumn::Type, ty_w),
+                (PortColumn::Packed, pk_w),
+            ];
+            for row in &rows {
+                let mut filled = 0;
+                for &(col, first, last) in row {
+                    let start: usize = cols
+                        .iter()
+                        .filter(|&&(left, w)| left < col && w > 0)
+                        .map(|&(_, w)| w + 1)
+                        .sum();
+                    gaps[first] = Some(start - filled);
+                    let mut w = inline_width(tokens, prep, a, first, last);
+                    if col == PortColumn::Packed {
+                        if let Some(c) = packed_colon(tokens, prep, first, last) {
+                            gaps[first + 1] =
+                                Some(hi_w - inline_width(tokens, prep, a, first + 1, c - 1));
+                            gaps[c] = Some(0);
+                            gaps[c + 1] = Some(0);
+                            gaps[last] = Some(0);
+                            w = 3 + hi_w + inline_width(tokens, prep, a, c + 1, last - 1);
+                        }
                     }
-                    None => widths.packed = widths.packed.max(width),
-                },
-                PortColumn::Name => {}
+                    filled = start + w;
+                }
             }
         }
-        if widths.high_bound > 0 {
-            let range = "[:]".len() + widths.high_bound + low_bound;
-            widths.packed = widths.packed.max(range);
-        }
-        widths
-    }
-
-    fn start_of(&self, column: PortColumn) -> usize {
-        [
-            (PortColumn::Direction, self.direction),
-            (PortColumn::Type, self.ty),
-            (PortColumn::Packed, self.packed),
-        ]
-        .into_iter()
-        .filter(|&(left, width)| left < column && width > 0)
-        .map(|(_, width)| width + " ".len())
-        .sum()
+        gaps
     }
 }
 
-impl PackedRange {
-    fn of(ctx: &FormatCtx<'_>, cell: &Cell) -> Option<Self> {
-        let is_plain = |i: &usize| !ctx.masks.macro_calls.run_at_start.contains_key(i);
-        let mut depth = 0;
-        let mut colon = None;
-        for i in ctx.emitted_tokens(cell.first, cell.last).filter(is_plain) {
-            if depth == 0 && i != cell.first {
-                return None;
-            }
-            match ctx.tokens[i].text {
-                text if is_opener(text) => depth += 1,
-                text if is_closer(text) => depth -= 1,
-                ":" if depth == 1 && colon.is_none() => colon = Some(i),
-                _ => {}
-            }
+fn inline_width(
+    tokens: &[Token<'_>],
+    prep: &PrepData<'_>,
+    a: &Analysis,
+    first: usize,
+    last: usize,
+) -> usize {
+    let (mut width, mut last_emitted) = (0, None);
+    for i in (first..=last).filter(|i| !prep.macro_calls.skip_tok.contains(i)) {
+        if let Some(p) = last_emitted {
+            width += usize::from(gap_between(tokens, prep, a, p, i) == Gap::Space);
         }
-        let has_brackets = [(cell.first, "["), (cell.last, "]")]
-            .iter()
-            .all(|(i, bracket)| is_plain(i) && ctx.tokens[*i].text == *bracket);
-        Some(Self {
-            open: cell.first,
-            colon: colon.filter(|_| has_brackets)?,
-            close: cell.last,
-        })
+        width += token_text(tokens, prep, i).chars().count();
+        last_emitted = Some(i);
     }
-
-    fn high_bound_width(&self, ctx: &FormatCtx<'_>) -> usize {
-        ctx.inline_width(self.open + 1, self.colon - 1)
-    }
-
-    fn low_bound_width(&self, ctx: &FormatCtx<'_>) -> usize {
-        ctx.inline_width(self.colon + 1, self.close - 1)
-    }
+    width
 }
 
-fn place_row(ctx: &FormatCtx<'_>, row: &[Cell], widths: &Widths, gaps: &mut [Option<usize>]) {
-    let mut filled = 0;
-    for cell in row {
-        let start = widths.start_of(cell.column);
-        gaps[cell.first] = Some(start - filled);
-        let mut width = ctx.inline_width(cell.first, cell.last);
-        if cell.column == PortColumn::Packed {
-            if let Some(range) = PackedRange::of(ctx, cell) {
-                let (high, low) = (range.high_bound_width(ctx), range.low_bound_width(ctx));
-                gaps[range.open + 1] = Some(widths.high_bound - high);
-                gaps[range.colon] = Some(0);
-                gaps[range.colon + 1] = Some(0);
-                width = "[:]".len() + widths.high_bound + low;
-                gaps[range.close] = Some(0);
-            }
+fn aligned_cells(
+    prep: &PrepData<'_>,
+    a: &Analysis,
+    header: &PortHeader,
+) -> Option<Vec<(PortColumn, usize, usize)>> {
+    let mut cells: Vec<(PortColumn, usize, usize)> = Vec::new();
+    for &(i, col) in header
+        .iter()
+        .filter(|(i, _)| !prep.macro_calls.skip_tok.contains(i))
+        .skip_while(|(_, col)| col.is_none())
+    {
+        let col = col?;
+        match cells.last_mut() {
+            None if !(a.line_breaks[i].is_required() || prep.slices[i].ends_line()) => return None,
+            Some(_) if !prep.slices[i].is_inline_blank() => return None,
+            Some(c) if c.0 > col => return None,
+            Some(c) if c.0 == col => c.2 = i,
+            _ => cells.push((col, i, i)),
         }
-        filled = start + width;
     }
+    (cells.last()?.0 == PortColumn::Name).then_some(cells)
+}
+
+fn packed_colon(
+    tokens: &[Token<'_>],
+    prep: &PrepData<'_>,
+    first: usize,
+    last: usize,
+) -> Option<usize> {
+    let is_plain = |i: usize| !prep.macro_calls.run_at_start.contains_key(&i);
+    if !is_plain(first) || tokens[first].text != "[" || !is_plain(last) || tokens[last].text != "]"
+    {
+        return None;
+    }
+    let (mut depth, mut colon) = (0, None);
+    for i in (first..=last).filter(|&i| !prep.macro_calls.skip_tok.contains(&i) && is_plain(i)) {
+        if depth == 0 && i != first {
+            return None;
+        }
+        match tokens[i].text {
+            t if is_opener(t) => depth += 1,
+            t if is_closer(t) => depth -= 1,
+            ":" if depth == 1 && colon.is_none() => colon = Some(i),
+            _ => {}
+        }
+    }
+    colon
 }

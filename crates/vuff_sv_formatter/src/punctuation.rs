@@ -1,12 +1,14 @@
-//! Horizontal space beside punctuation whose meaning needs the CST or the
-//! enclosing bracket: colons, operators, repetitions, braces, delays.
+//! What each operator, colon, bracket and parenthesis means in the CST, and
+//! the space that follows from it.
 
-use vuff_sv_ast::{NodeEvent, Paren, RefNode, SyntaxTree, Token};
+use std::ops::Range;
 
-use crate::context::FormatCtx;
-use crate::extent::first_offset;
-use crate::gap::Gap;
-use crate::tokens::delimiters::{is_closer, is_opener};
+use vuff_sv_ast::{Paren, RefNode, Token};
+
+use crate::analyze::{Analysis, Leave, Rule, Walk};
+use crate::flags::{F_CLOSES_BODY, F_HOLDS_ITEMS, F_IN_STREAMING};
+use crate::gap::{is_closer, is_opener, Gap};
+use crate::trivia::first_offset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -23,340 +25,244 @@ pub(crate) enum Role {
     TruthTable,
 }
 
-#[derive(Debug)]
-pub(crate) struct Punctuation {
-    pub(crate) roles: Vec<Role>,
-    openers: Vec<Option<usize>>,
-    holds_items: Vec<bool>,
+const SPACED_SYMBOLS: &[&str] = &[
+    "+:", "-:", ":=", ":/", "=>", "*>", "|->", "|=>", "#-#", "#=#", "->", "->>", "&&&", "|",
+];
+const SPACED_PAREN_KWS: &[&str] = &[
+    "always",
+    "and",
+    "assert",
+    "assign",
+    "assume",
+    "begin",
+    "cover",
+    "dist",
+    "do",
+    "else",
+    "expect",
+    "final",
+    "foreach",
+    "if",
+    "iff",
+    "implies",
+    "initial",
+    "inside",
+    "intersect",
+    "matches",
+    "not",
+    "or",
+    "property",
+    "restrict",
+    "return",
+    "sequence",
+    "solve",
+    "throughout",
+    "unique",
+    "until",
+    "until_with",
+    "s_until",
+    "s_until_with",
+    "with",
+    "within",
+];
+
+#[derive(Default)]
+pub(crate) struct PunctuationRoles {
+    truth_table_depth: u32,
 }
 
-pub(crate) fn classify_punctuation(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Punctuation {
-    let (openers, holds_items) = enclosing_openers(tokens);
-    Punctuation {
-        roles: roles(tree, tokens),
-        openers,
-        holds_items,
-    }
-}
-
-fn enclosing_openers(tokens: &[Token<'_>]) -> (Vec<Option<usize>>, Vec<bool>) {
-    let mut openers = vec![None; tokens.len()];
-    let mut holds_items = vec![false; tokens.len()];
-    let mut open: Vec<usize> = Vec::new();
-    for (i, token) in tokens.iter().enumerate() {
-        openers[i] = open.last().copied();
-        if is_opener(token.text) {
-            open.push(i);
-        } else if is_closer(token.text) {
-            open.pop();
-        } else if let (";", Some(&opener)) = (token.text, open.last()) {
-            holds_items[opener] = true;
-        }
-    }
-    (openers, holds_items)
-}
-
-fn roles(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<Role> {
-    let mut roles = vec![Role::Other; tokens.len()];
-    let mut truth_table_depth: u32 = 0;
-    for event in tree.into_iter().event() {
-        let mut mark = |offset: Option<usize>, role: Role| {
-            let index = offset.and_then(|at| tokens.binary_search_by_key(&at, |t| t.offset).ok());
-            if let Some(index) = index {
-                roles[index] = role;
-            }
+impl Rule for PunctuationRoles {
+    fn enter(&mut self, w: &mut Walk<'_>, node: &RefNode<'_>) -> Leave {
+        use Role::{
+            BinaryOperator, ConditionalOperator, PackedBracket, PolarityOperator,
+            RepetitionBracket, RepetitionOperator, UnaryOperator,
         };
-        match event {
-            NodeEvent::Enter(RefNode::UdpBody(_)) => truth_table_depth += 1,
-            NodeEvent::Leave(RefNode::UdpBody(_)) => truth_table_depth -= 1,
-            NodeEvent::Enter(RefNode::Locate(at)) if truth_table_depth > 0 => {
-                mark(Some(at.offset), Role::TruthTable);
+        match node {
+            RefNode::UdpBody(_) => {
+                self.truth_table_depth += 1;
+                return Leave::Call;
             }
-            NodeEvent::Enter(node) => {
-                for (offset, role) in marked_symbols(&node) {
-                    mark(offset, role);
-                }
+            RefNode::UnaryOperator(o) => w.set_role(first_offset(*o), UnaryOperator),
+            RefNode::PolarityOperator(o) => w.set_role(first_offset(*o), PolarityOperator),
+            RefNode::BinaryOperator(o) => w.set_role(first_offset(*o), BinaryOperator),
+            RefNode::BinaryModulePathOperator(o) => w.set_role(first_offset(*o), BinaryOperator),
+            RefNode::AssignmentOperator(o) => w.set_role(first_offset(*o), BinaryOperator),
+            RefNode::ConditionalExpression(e) => {
+                w.set_role(first_offset(&e.nodes.1), ConditionalOperator);
+                w.set_role(first_offset(&e.nodes.4), ConditionalOperator);
             }
-            NodeEvent::Leave(_) => {}
+            RefNode::ConstantExpressionTernary(e) => {
+                w.set_role(first_offset(&e.nodes.1), ConditionalOperator);
+                w.set_role(first_offset(&e.nodes.4), ConditionalOperator);
+            }
+            RefNode::PackedDimension(d) => w.set_role(first_offset(*d), PackedBracket),
+            RefNode::ConsecutiveRepetitionExpression(r) => {
+                w.set_role(first_offset(&r.nodes.0.nodes.0), RepetitionBracket);
+                w.set_role(first_offset(&r.nodes.0.nodes.1 .0), RepetitionOperator);
+            }
+            RefNode::ConsecutiveRepetitionAsterisk(r) => {
+                w.set_role(first_offset(&r.nodes.0.nodes.0), RepetitionBracket);
+                w.set_role(first_offset(&r.nodes.0.nodes.1), RepetitionOperator);
+            }
+            RefNode::ConsecutiveRepetitionPlus(r) => {
+                w.set_role(first_offset(&r.nodes.0.nodes.0), RepetitionBracket);
+                w.set_role(first_offset(&r.nodes.0.nodes.1), RepetitionOperator);
+            }
+            RefNode::NonConsecutiveRepetition(r) => {
+                w.set_role(first_offset(&r.nodes.0.nodes.0), RepetitionBracket);
+                w.set_role(first_offset(&r.nodes.0.nodes.1 .0), RepetitionOperator);
+            }
+            RefNode::GotoRepetition(r) => {
+                w.set_role(first_offset(&r.nodes.0.nodes.0), RepetitionBracket);
+                w.set_role(first_offset(&r.nodes.0.nodes.1 .0), RepetitionOperator);
+            }
+            RefNode::CycleDelayRangeAsterisk(r) => {
+                w.set_role(first_offset(&r.nodes.1.nodes.1), RepetitionOperator);
+            }
+            RefNode::CycleDelayRangePlus(r) => {
+                w.set_role(first_offset(&r.nodes.1.nodes.1), RepetitionOperator);
+            }
+            _ => w.set_role(subroutine_paren(node), Role::SubroutineParen),
+        }
+        Leave::Skip
+    }
+
+    fn token(&mut self, w: &mut Walk<'_>, index: usize) {
+        if self.truth_table_depth > 0 {
+            w.roles[index] = Role::TruthTable;
         }
     }
-    mark_scope_parameters(tokens, &mut roles);
-    roles
+
+    fn leave(&mut self, _: &mut Walk<'_>, _: &RefNode<'_>, _: Range<usize>) {
+        self.truth_table_depth -= 1;
+    }
+}
+
+fn subroutine_paren(node: &RefNode<'_>) -> Option<usize> {
+    match node {
+        RefNode::FunctionBodyDeclarationWithPort(b) => paren_offset(&b.nodes.3),
+        RefNode::TaskBodyDeclarationWithPort(b) => paren_offset(&b.nodes.2),
+        RefNode::ClassConstructorDeclaration(c) => c.nodes.3.as_ref().and_then(paren_offset),
+        RefNode::FunctionPrototype(p) => p.nodes.3.as_ref().and_then(paren_offset),
+        RefNode::TaskPrototype(p) => p.nodes.2.as_ref().and_then(paren_offset),
+        RefNode::ClassConstructorPrototype(c) => c.nodes.2.as_ref().and_then(paren_offset),
+        _ => None,
+    }
 }
 
 fn paren_offset<T>(paren: &Paren<T>) -> Option<usize> {
     first_offset(&paren.nodes.0)
 }
 
-/// The `#` of `class_name#(...)::member`.
-fn mark_scope_parameters(tokens: &[Token<'_>], roles: &mut [Role]) {
-    let mut open: Vec<usize> = Vec::new();
-    for (i, token) in tokens.iter().enumerate() {
-        if is_opener(token.text) {
+pub(crate) fn enclosing_openers(
+    tokens: &[Token<'_>],
+    flags: &mut [u32],
+    roles: &mut [Role],
+) -> Vec<Option<usize>> {
+    let mut openers = vec![None; tokens.len()];
+    let mut open = Vec::new();
+    for (i, tok) in tokens.iter().enumerate() {
+        openers[i] = open.last().copied();
+        if is_opener(tok.text) {
             open.push(i);
-        } else if is_closer(token.text) {
-            let is_scope = tokens.get(i + 1).is_some_and(|next| next.text == "::");
-            let pound = open.pop().and_then(|opener| opener.checked_sub(1));
-            if let Some(pound) = pound.filter(|&p| is_scope && tokens[p].text == "#") {
-                roles[pound] = Role::ScopePound;
+        } else if is_closer(tok.text) {
+            let scope = tokens.get(i + 1).is_some_and(|n| n.text == "::");
+            if let Some(p) = open.pop().and_then(|o| o.checked_sub(1)) {
+                if scope && tokens[p].text == "#" {
+                    roles[p] = Role::ScopePound;
+                }
             }
+        } else if let (";", Some(&opener)) = (tok.text, open.last()) {
+            flags[opener] |= F_HOLDS_ITEMS;
         }
     }
+    openers
 }
 
-fn marked_symbols(node: &RefNode<'_>) -> Vec<(Option<usize>, Role)> {
-    let conditional = |question, colon| {
-        vec![
-            (question, Role::ConditionalOperator),
-            (colon, Role::ConditionalOperator),
-        ]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn punctuation_gap(
+    tokens: &[Token<'_>],
+    a: &Analysis,
+    previous: usize,
+    current: usize,
+    before: &str,
+    after: &str,
+    prev_macro: bool,
+    curr_macro: bool,
+) -> Option<Gap> {
+    let br = if prev_macro {
+        Role::Other
+    } else {
+        a.roles[previous]
     };
-    let repetition = |bracket, operator| {
-        vec![
-            (bracket, Role::RepetitionBracket),
-            (operator, Role::RepetitionOperator),
-        ]
+    let ar = if curr_macro {
+        Role::Other
+    } else {
+        a.roles[current]
     };
-    match node {
-        RefNode::BinaryOperator(operator) => {
-            vec![(first_offset(*operator), Role::BinaryOperator)]
-        }
-        RefNode::BinaryModulePathOperator(operator) => {
-            vec![(first_offset(*operator), Role::BinaryOperator)]
-        }
-        RefNode::AssignmentOperator(operator) => {
-            vec![(first_offset(*operator), Role::BinaryOperator)]
-        }
-        RefNode::UnaryOperator(operator) => {
-            vec![(first_offset(*operator), Role::UnaryOperator)]
-        }
-        RefNode::PolarityOperator(operator) => {
-            vec![(first_offset(*operator), Role::PolarityOperator)]
-        }
-        RefNode::ConditionalExpression(e) => {
-            conditional(first_offset(&e.nodes.1), first_offset(&e.nodes.4))
-        }
-        RefNode::ConstantExpressionTernary(e) => {
-            conditional(first_offset(&e.nodes.1), first_offset(&e.nodes.4))
-        }
-        RefNode::ConsecutiveRepetitionExpression(r) => {
-            let (open, (operator, _), _) = &r.nodes.0.nodes;
-            repetition(first_offset(open), first_offset(operator))
-        }
-        RefNode::ConsecutiveRepetitionAsterisk(r) => {
-            let (open, operator, _) = &r.nodes.0.nodes;
-            repetition(first_offset(open), first_offset(operator))
-        }
-        RefNode::ConsecutiveRepetitionPlus(r) => {
-            let (open, operator, _) = &r.nodes.0.nodes;
-            repetition(first_offset(open), first_offset(operator))
-        }
-        RefNode::NonConsecutiveRepetition(r) => {
-            let (open, (operator, _), _) = &r.nodes.0.nodes;
-            repetition(first_offset(open), first_offset(operator))
-        }
-        RefNode::GotoRepetition(r) => {
-            let (open, (operator, _), _) = &r.nodes.0.nodes;
-            repetition(first_offset(open), first_offset(operator))
-        }
-        RefNode::CycleDelayRangeAsterisk(r) => {
-            vec![(first_offset(&r.nodes.1.nodes.1), Role::RepetitionOperator)]
-        }
-        RefNode::CycleDelayRangePlus(r) => {
-            vec![(first_offset(&r.nodes.1.nodes.1), Role::RepetitionOperator)]
-        }
-        RefNode::PackedDimension(dimension) => {
-            vec![(first_offset(*dimension), Role::PackedBracket)]
-        }
-        RefNode::FunctionBodyDeclarationWithPort(body) => {
-            vec![(paren_offset(&body.nodes.3), Role::SubroutineParen)]
-        }
-        RefNode::TaskBodyDeclarationWithPort(body) => {
-            vec![(paren_offset(&body.nodes.2), Role::SubroutineParen)]
-        }
-        RefNode::FunctionPrototype(p) => {
-            vec![(
-                p.nodes.3.as_ref().and_then(paren_offset),
-                Role::SubroutineParen,
-            )]
-        }
-        RefNode::TaskPrototype(p) => {
-            vec![(
-                p.nodes.2.as_ref().and_then(paren_offset),
-                Role::SubroutineParen,
-            )]
-        }
-        RefNode::ClassConstructorDeclaration(c) => {
-            vec![(
-                c.nodes.3.as_ref().and_then(paren_offset),
-                Role::SubroutineParen,
-            )]
-        }
-        RefNode::ClassConstructorPrototype(c) => {
-            vec![(
-                c.nodes.2.as_ref().and_then(paren_offset),
-                Role::SubroutineParen,
-            )]
-        }
-        _ => Vec::new(),
+    let opener = a.openers[current].map(|i| tokens[i].text);
+
+    if br == Role::TruthTable || ar == Role::TruthTable {
+        return (before == ":" || after == ":").then_some(Gap::Space);
     }
-}
-
-impl FormatCtx<'_> {
-    /// `None` when the pair has no rule here.
-    pub(crate) fn punctuation_gap(&self, previous: usize, current: usize) -> Option<Gap> {
-        let Punctuation {
-            roles,
-            openers,
-            holds_items,
-        } = &self.masks.punctuation;
-        let (before, after) = (self.text(previous), self.text(current));
-        let is_macro = |i: usize| self.masks.macro_calls.run_at_start.contains_key(&i);
-        let role = |i: usize| if is_macro(i) { Role::Other } else { roles[i] };
-        let (before_role, after_role) = (role(previous), role(current));
-        let opener = openers[current].map(|i| self.tokens[i].text);
-
-        if before_role == Role::TruthTable || after_role == Role::TruthTable {
-            return (before == ":" || after == ":").then_some(Gap::Space);
-        }
-        if before_role == Role::PolarityOperator {
-            return None;
-        }
-        if after == ":" && !is_macro(current) && after_role != Role::ConditionalOperator {
-            return Some(Gap::spaced(self.takes_label(previous)));
-        }
-        if before == ":" && !is_macro(previous) && before_role != Role::ConditionalOperator {
-            let has_polarity = previous > 0 && roles[previous - 1] == Role::PolarityOperator;
-            return Some(Gap::spaced(
-                has_polarity || !matches!(opener, Some("[" | "(")),
-            ));
-        }
-        let is_operator = |role: Role, text: &str| {
-            role == Role::BinaryOperator || (role == Role::Other && is_spaced_symbol(text))
-        };
-        if is_operator(before_role, before) || is_operator(after_role, after) {
-            return Some(Gap::Space);
-        }
-        if is_macro(previous) || is_macro(current) {
-            return None;
-        }
-
-        match (before_role, after_role) {
-            (Role::RepetitionOperator, _)
-            | (_, Role::RepetitionOperator | Role::SubroutineParen) => return Some(Gap::None),
-            (_, Role::RepetitionBracket) => return Some(Gap::Space),
-            (_, Role::PackedBracket) => return Some(Gap::spaced(before != "]")),
-            (Role::UnaryOperator, _) if starts_operand(after) => return Some(Gap::None),
-            _ => {}
-        }
-
-        match (before, after) {
-            ("(" | "[" | "." | "::", _) | (_, ";" | "," | ")" | "]") | ("{", "}") => {
-                Some(Gap::None)
-            }
-            ("{", _) => Some(Gap::spaced(holds_items[previous])),
-            (_, "}") => Some(Gap::spaced(
-                openers[current].is_some_and(|opener| holds_items[opener]),
-            )),
-            (_, "'") | ("'" | "#" | "##", _) | ("]", "[") => Some(Gap::None),
-            (_, "#" | "##" | "@") | (";", _) => Some(Gap::Space),
-            (_, "(") => {
-                let is_member = previous > 0 && self.tokens[previous - 1].text == ".";
-                let is_spaced =
-                    starts_with_digit(before) || (takes_spaced_paren(before) && !is_member);
-                is_spaced.then_some(Gap::Space)
-            }
-            (_, "{") if !self.masks.in_streaming[current] => {
-                (ends_word(before) || is_closer(before)).then_some(Gap::Space)
-            }
-            _ if is_closer(before) && starts_word(after) => Some(Gap::Space),
-            _ => None,
-        }
+    if br == Role::PolarityOperator {
+        return None;
     }
-
-    /// `begin : name`, `end : name`.
-    fn takes_label(&self, keyword: usize) -> bool {
-        matches!(self.tokens[keyword].text, "begin" | "fork")
-            || self.masks.closes_indented_body[keyword]
+    if after == ":" && !curr_macro && ar != Role::ConditionalOperator {
+        let label = matches!(tokens[previous].text, "begin" | "fork")
+            || (a.flags[previous] & F_CLOSES_BODY) != 0;
+        return Some(Gap::spaced(label));
     }
-}
-
-fn is_spaced_symbol(text: &str) -> bool {
-    matches!(
-        text,
-        "+:" | "-:"
-            | ":="
-            | ":/"
-            | "=>"
-            | "*>"
-            | "|->"
-            | "|=>"
-            | "#-#"
-            | "#=#"
-            | "->"
-            | "->>"
-            | "&&&"
-            | "|"
-    )
-}
-
-fn takes_spaced_paren(keyword: &str) -> bool {
-    matches!(
-        keyword,
-        "always"
-            | "and"
-            | "assert"
-            | "assign"
-            | "assume"
-            | "begin"
-            | "cover"
-            | "dist"
-            | "do"
-            | "else"
-            | "expect"
-            | "final"
-            | "foreach"
-            | "if"
-            | "iff"
-            | "implies"
-            | "initial"
-            | "inside"
-            | "intersect"
-            | "matches"
-            | "not"
-            | "or"
-            | "property"
-            | "restrict"
-            | "return"
-            | "sequence"
-            | "solve"
-            | "throughout"
-            | "unique"
-            | "until"
-            | "until_with"
-            | "s_until"
-            | "s_until_with"
-            | "with"
-            | "within"
-    )
+    if before == ":" && !prev_macro && br != Role::ConditionalOperator {
+        let has_pol = previous > 0 && a.roles[previous - 1] == Role::PolarityOperator;
+        return Some(Gap::spaced(has_pol || !matches!(opener, Some("[" | "("))));
+    }
+    let is_op = |r: Role, t: &str| {
+        r == Role::BinaryOperator || (r == Role::Other && SPACED_SYMBOLS.contains(&t))
+    };
+    if is_op(br, before) || is_op(ar, after) {
+        return Some(Gap::Space);
+    }
+    if prev_macro || curr_macro {
+        return None;
+    }
+    match (br, ar) {
+        (Role::RepetitionOperator, _) | (_, Role::RepetitionOperator | Role::SubroutineParen) => {
+            return Some(Gap::None);
+        }
+        (_, Role::RepetitionBracket) => return Some(Gap::Space),
+        (_, Role::PackedBracket) => return Some(Gap::spaced(before != "]")),
+        (Role::UnaryOperator, _) if starts_word(after) || matches!(after, "(" | "{") => {
+            return Some(Gap::None);
+        }
+        _ => {}
+    }
+    match (before, after) {
+        ("(" | "[" | "." | "::", _) | (_, ";" | "," | ")" | "]") | ("{", "}") => Some(Gap::None),
+        ("{", _) => Some(Gap::spaced((a.flags[previous] & F_HOLDS_ITEMS) != 0)),
+        (_, "}") => Some(Gap::spaced(
+            a.openers[current].is_some_and(|o| (a.flags[o] & F_HOLDS_ITEMS) != 0),
+        )),
+        (_, "'") | ("'" | "#" | "##", _) | ("]", "[") => Some(Gap::None),
+        (_, "#" | "##" | "@") | (";", _) => Some(Gap::Space),
+        (_, "(") => {
+            let member = previous > 0 && tokens[previous - 1].text == ".";
+            let spaced = before.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                || (SPACED_PAREN_KWS.contains(&before) && !member);
+            spaced.then_some(Gap::Space)
+        }
+        (_, "{") if (a.flags[current] & F_IN_STREAMING) == 0 => {
+            (before.ends_with(is_word_char) || is_closer(before)).then_some(Gap::Space)
+        }
+        _ if is_closer(before) && starts_word(after) => Some(Gap::Space),
+        _ => None,
+    }
 }
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$')
 }
 
-fn ends_word(text: &str) -> bool {
-    text.ends_with(is_word_char)
-}
-
-fn starts_word(text: &str) -> bool {
-    text.starts_with(|c| is_word_char(c) || matches!(c, '\\' | '"'))
-}
-
-fn starts_with_digit(text: &str) -> bool {
-    text.starts_with(|c: char| c.is_ascii_digit())
-}
-
-fn starts_operand(text: &str) -> bool {
-    starts_word(text) || matches!(text, "(" | "{")
+fn starts_word(t: &str) -> bool {
+    t.starts_with(|c| is_word_char(c) || matches!(c, '\\' | '"'))
 }

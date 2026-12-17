@@ -1,76 +1,93 @@
-//! Masks for the token that opens each kind of list. One token per list
-//! node is flagged, the first one spelled like the opener.
+//! The delimiter that opens each port, parameter and connection list.
 
-use vuff_sv_ast::{NodeEvent, RefNode, SyntaxTree, Token};
-pub(crate) fn port_list_paren_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    opener_mask(tree, tokens, "(", |node| {
-        matches!(
-            node,
-            RefNode::ListOfPorts(_) | RefNode::ListOfPortDeclarations(_)
-        )
-    })
-}
-pub(crate) fn ansi_port_list_paren_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    opener_mask(tree, tokens, "(", |node| {
-        matches!(node, RefNode::ListOfPortDeclarations(_))
-    })
-}
-pub(crate) fn parameter_port_list_paren_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    opener_mask(tree, tokens, "(", |node| {
-        matches!(node, RefNode::ParameterPortList(_))
-    })
-}
-pub(crate) fn instance_paren_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    opener_mask(tree, tokens, "(", |node| {
-        matches!(node, RefNode::HierarchicalInstance(_))
-    })
-}
-pub(crate) fn parameter_value_pound_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    opener_mask(tree, tokens, "#", |node| {
-        matches!(node, RefNode::ParameterValueAssignment(_))
-    })
-}
-pub(crate) fn instance_parameter_pound_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    opener_mask(tree, tokens, "#", |node| {
-        matches!(
-            node,
-            RefNode::ModuleInstantiation(_)
-                | RefNode::InterfaceInstantiation(_)
-                | RefNode::ProgramInstantiation(_)
-        )
-    })
+use std::ops::Range;
+
+use vuff_sv_ast::RefNode;
+
+use crate::analyze::{Leave, Rule, Walk};
+use crate::flags::{
+    F_ANSI_PORT_PAREN, F_INSTANCE_PARAM_POUND, F_INSTANCE_PAREN, F_PARAM_LIST_PAREN, F_PARAM_POUND,
+    F_PORT_PAREN,
+};
+
+struct OpenerWatch {
+    opener: &'static str,
+    flags: u32,
+    depth: u32,
+    awaits: bool,
 }
 
-fn opener_mask(
-    tree: &SyntaxTree,
-    tokens: &[Token<'_>],
-    opener: &str,
-    is_list: impl Fn(&RefNode<'_>) -> bool,
-) -> Vec<bool> {
-    let mut mask = vec![false; tokens.len()];
-    let mut list_depth: u32 = 0;
-    let mut awaits_opener = false;
-
-    for event in tree.into_iter().event() {
-        match event {
-            NodeEvent::Enter(ref node) if is_list(node) => {
-                awaits_opener |= list_depth == 0;
-                list_depth += 1;
-            }
-            NodeEvent::Leave(ref node) if is_list(node) => {
-                list_depth -= 1;
-                awaits_opener &= list_depth > 0;
-            }
-            NodeEvent::Enter(RefNode::Locate(loc)) if awaits_opener => {
-                if let Ok(i) = tokens.binary_search_by_key(&loc.offset, |t| t.offset) {
-                    if tokens[i].text == opener {
-                        mask[i] = true;
-                        awaits_opener = false;
-                    }
-                }
-            }
-            _ => {}
+impl OpenerWatch {
+    const fn new(opener: &'static str, flags: u32) -> Self {
+        Self {
+            opener,
+            flags,
+            depth: 0,
+            awaits: false,
         }
     }
-    mask
+}
+
+pub(crate) struct ListOpeners {
+    watches: [OpenerWatch; 6],
+}
+
+impl Default for ListOpeners {
+    fn default() -> Self {
+        Self {
+            watches: [
+                OpenerWatch::new("(", F_PORT_PAREN),
+                OpenerWatch::new("(", F_PORT_PAREN | F_ANSI_PORT_PAREN),
+                OpenerWatch::new("(", F_PARAM_LIST_PAREN),
+                OpenerWatch::new("(", F_INSTANCE_PAREN),
+                OpenerWatch::new("#", F_PARAM_POUND),
+                OpenerWatch::new("#", F_INSTANCE_PARAM_POUND),
+            ],
+        }
+    }
+}
+
+impl ListOpeners {
+    fn watch(&mut self, node: &RefNode<'_>) -> Option<&mut OpenerWatch> {
+        let [ports, ansi_ports, parameters, connections, parameter_pound, instantiation_pound] =
+            &mut self.watches;
+        match node {
+            RefNode::ListOfPorts(_) => Some(ports),
+            RefNode::ListOfPortDeclarations(_) => Some(ansi_ports),
+            RefNode::ParameterPortList(_) => Some(parameters),
+            RefNode::HierarchicalInstance(_) => Some(connections),
+            RefNode::ParameterValueAssignment(_) => Some(parameter_pound),
+            RefNode::ModuleInstantiation(_)
+            | RefNode::InterfaceInstantiation(_)
+            | RefNode::ProgramInstantiation(_) => Some(instantiation_pound),
+            _ => None,
+        }
+    }
+}
+
+impl Rule for ListOpeners {
+    fn enter(&mut self, _: &mut Walk<'_>, node: &RefNode<'_>) -> Leave {
+        if let Some(watch) = self.watch(node) {
+            watch.awaits |= watch.depth == 0;
+            watch.depth += 1;
+            return Leave::Call;
+        }
+        Leave::Skip
+    }
+
+    fn token(&mut self, w: &mut Walk<'_>, index: usize) {
+        for watch in &mut self.watches {
+            if watch.awaits && w.tokens[index].text == watch.opener {
+                watch.awaits = false;
+                w.flags[index] |= watch.flags;
+            }
+        }
+    }
+
+    fn leave(&mut self, _: &mut Walk<'_>, node: &RefNode<'_>, _: Range<usize>) {
+        if let Some(watch) = self.watch(node) {
+            watch.depth -= 1;
+            watch.awaits &= watch.depth > 0;
+        }
+    }
 }

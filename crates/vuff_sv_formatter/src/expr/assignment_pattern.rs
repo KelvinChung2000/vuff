@@ -1,54 +1,35 @@
-//! Walk the CST and flag the `'{` token that opens an assignment pattern
-//! or pattern literal (`'{...}`).
-//!
-//! sv-parser tokenizes `'{` as a single compound token (not `'` + `{`), so
-//! this mask is "tight-after" — the token immediately following a marked
-//! `'{` gets no leading space even if the input had one.
-//!
-//! Covered node kinds use `ApostropheBrace` in sv-parser:
-//!   * `AssignmentPatternList` / `Structure` / `Array` / `Repeat`
-//!   * `AssignmentPatternNetLvalue` / `VariableLvalue`
-//!   * `PatternList` / `PatternIdentifierList`
+//! The `'{` that opens an assignment pattern.
 
-use vuff_sv_ast::{NodeEvent, RefNode, SyntaxTree, Token};
+use vuff_sv_ast::RefNode;
 
-use crate::context::build_token_index;
+use crate::analyze::{Leave, Rule, Walk};
+use crate::flags::F_APOSTROPHE_BRACE;
 
-/// Mask over `tokens` — true on every `'{` token that opens an apostrophe-brace.
-pub(crate) fn apostrophe_brace_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    let mut mask = vec![false; tokens.len()];
-    let mut pending: u32 = 0;
-    let tok_idx = build_token_index(tokens);
-
-    for ev in tree.into_iter().event() {
-        match ev {
-            NodeEvent::Enter(ref node) if opens_apostrophe(node) => {
-                pending += 1;
-            }
-            NodeEvent::Enter(RefNode::Locate(loc)) if pending > 0 => {
-                if let Some(&idx) = tok_idx.get(&loc.offset) {
-                    if tokens[idx].text == "'{" {
-                        mask[idx] = true;
-                        pending -= 1;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    mask
+#[derive(Default)]
+pub(crate) struct AssignmentPatternBraces {
+    pending: u32,
 }
 
-fn opens_apostrophe(node: &RefNode<'_>) -> bool {
-    matches!(
-        node,
-        RefNode::AssignmentPatternList(_)
-            | RefNode::AssignmentPatternStructure(_)
-            | RefNode::AssignmentPatternArray(_)
-            | RefNode::AssignmentPatternRepeat(_)
-            | RefNode::AssignmentPatternNetLvalue(_)
-            | RefNode::AssignmentPatternVariableLvalue(_)
-            | RefNode::PatternList(_)
-            | RefNode::PatternIdentifierList(_)
-    )
+impl Rule for AssignmentPatternBraces {
+    fn enter(&mut self, _: &mut Walk<'_>, node: &RefNode<'_>) -> Leave {
+        self.pending += u32::from(matches!(
+            node,
+            RefNode::AssignmentPatternList(_)
+                | RefNode::AssignmentPatternStructure(_)
+                | RefNode::AssignmentPatternArray(_)
+                | RefNode::AssignmentPatternRepeat(_)
+                | RefNode::AssignmentPatternNetLvalue(_)
+                | RefNode::AssignmentPatternVariableLvalue(_)
+                | RefNode::PatternList(_)
+                | RefNode::PatternIdentifierList(_)
+        ));
+        Leave::Skip
+    }
+
+    fn token(&mut self, w: &mut Walk<'_>, index: usize) {
+        if self.pending > 0 && w.tokens[index].text == "'{" {
+            w.flags[index] |= F_APOSTROPHE_BRACE;
+            self.pending -= 1;
+        }
+    }
 }

@@ -1,106 +1,67 @@
-//! Annex A.6.4 — mark every token that begins a new statement. Consulted
-//! by verbatim to clear `in_statement` before emitting such a token, so
-//! the trivia that precedes it indents at structural depth and not one
-//! level deeper.
-//!
-//! Replaces the old keyword-text heuristic. Uses the CST as authority:
-//! `Statement`, `StatementOrNull`, and the `CaseItem*` variants each
-//! carry a first `Locate` whose offset is a statement boundary, and so
-//! does each label of a case item.
+//! The first token of each statement, which ends a continuation indent.
 
-use vuff_sv_ast::{NodeEvent, RefNode, SyntaxTree, Token};
+use std::ops::Range;
 
-use crate::extent::{first_offset, header_imports};
+use vuff_sv_ast::RefNode;
 
-pub(crate) fn statement_boundary_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    let mut mask = vec![false; tokens.len()];
-    // Each entry is `true` iff we're still waiting for the first `Locate`
-    // inside a boundary node opened at that stack position.
-    let mut pending: Vec<bool> = Vec::new();
+use crate::analyze::{Leave, Rule, Walk};
+use crate::flags::F_STMT_BOUNDARY;
+use crate::trivia::{first_offset, header_imports};
 
-    for ev in tree.into_iter().event() {
-        if let NodeEvent::Enter(node) = &ev {
-            for offset in listed_starts(node) {
-                if let Ok(idx) = tokens.binary_search_by_key(&offset, |t| t.offset) {
-                    mask[idx] = true;
+#[derive(Default)]
+pub(crate) struct StatementBoundaries;
+
+impl Rule for StatementBoundaries {
+    fn enter(&mut self, w: &mut Walk<'_>, node: &RefNode<'_>) -> Leave {
+        match node {
+            RefNode::CaseItemNondefault(item) => {
+                for e in item.nodes.0.contents() {
+                    w.set_flag(first_offset(e), F_STMT_BOUNDARY);
+                }
+            }
+            RefNode::CaseInsideItemNondefault(item) => {
+                for e in item.nodes.0.nodes.0.contents() {
+                    w.set_flag(first_offset(e), F_STMT_BOUNDARY);
+                }
+            }
+            RefNode::CaseGenerateItemNondefault(item) => {
+                for e in item.nodes.0.contents() {
+                    w.set_flag(first_offset(e), F_STMT_BOUNDARY);
+                }
+            }
+            _ => {
+                for import in header_imports(node) {
+                    w.set_flag(first_offset(import), F_STMT_BOUNDARY);
                 }
             }
         }
-        match ev {
-            NodeEvent::Enter(n) if is_boundary_node(&n) => pending.push(true),
-            NodeEvent::Leave(n) if is_boundary_node(&n) => {
-                pending.pop();
-            }
-            NodeEvent::Enter(RefNode::Locate(loc)) => {
-                let mut marked = false;
-                for entry in &mut pending {
-                    if *entry {
-                        *entry = false;
-                        marked = true;
-                    }
-                }
-                if marked {
-                    if let Ok(idx) = tokens.binary_search_by_key(&loc.offset, |t| t.offset) {
-                        mask[idx] = true;
-                    }
-                }
-            }
-            _ => {}
+        Leave::when(starts_statement(node))
+    }
+
+    fn leave(&mut self, w: &mut Walk<'_>, _: &RefNode<'_>, span: Range<usize>) {
+        if !span.is_empty() {
+            w.flags[span.start] |= F_STMT_BOUNDARY;
         }
     }
-    mask
 }
 
-/// Case labels and header imports.
-fn listed_starts(node: &RefNode<'_>) -> Vec<usize> {
-    match node {
-        RefNode::CaseItemNondefault(item) => item
-            .nodes
-            .0
-            .contents()
-            .into_iter()
-            .filter_map(first_offset)
-            .collect(),
-        RefNode::CaseInsideItemNondefault(item) => item
-            .nodes
-            .0
-            .nodes
-            .0
-            .contents()
-            .into_iter()
-            .filter_map(first_offset)
-            .collect(),
-        RefNode::CaseGenerateItemNondefault(item) => item
-            .nodes
-            .0
-            .contents()
-            .into_iter()
-            .filter_map(first_offset)
-            .collect(),
-        _ => header_imports(node)
-            .iter()
-            .filter_map(first_offset)
-            .collect(),
-    }
-}
-
-fn is_boundary_node(node: &RefNode<'_>) -> bool {
+fn starts_statement(node: &RefNode<'_>) -> bool {
     matches!(
         node,
-        RefNode::Statement(_)
+        RefNode::HierarchicalInstance(_)
+            | RefNode::Statement(_)
             | RefNode::StatementOrNull(_)
+            | RefNode::GenerateItem(_)
             | RefNode::CaseItemNondefault(_)
+            | RefNode::CaseInsideItemNondefault(_)
             | RefNode::CaseItemDefault(_)
             | RefNode::CasePatternItemNondefault(_)
-            | RefNode::CaseInsideItemNondefault(_)
             | RefNode::RandcaseItem(_)
-            | RefNode::HierarchicalInstance(_)
-            | RefNode::GenerateItem(_)
             | RefNode::ClassItem(_)
             | RefNode::CoverageSpecOrOption(_)
+            | RefNode::ClockingItem(_)
             | RefNode::BinsOrOptions(_)
             | RefNode::CrossBodyItem(_)
             | RefNode::ConstraintBlockItem(_)
-            | RefNode::ClockingItem(_)
     )
 }

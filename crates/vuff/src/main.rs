@@ -1,33 +1,29 @@
 //! `vuff`, the SystemVerilog formatter, linter and language server CLI.
 
-mod files;
 mod lint;
 mod report;
 
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use rayon::prelude::*;
 use similar::TextDiff;
-use vuff_config::{
-    load_config, BeginStyle, ConfigSource, FormatOptions, IndentStyle, ResolvedConfig,
-};
+use vuff_config::{load_config, BeginStyle, ConfigSource, IndentStyle, PathFilter, ResolvedConfig};
 use vuff_linter::{LintSettings, Overrides, DEFAULT_RULES};
 use vuff_sv_formatter::format_source;
 
-/// Standard Unix-ish exit codes.
 mod exit {
     pub const OK: u8 = 0;
     pub const WOULD_CHANGE: u8 = 1;
     pub const ERROR: u8 = 2;
 }
 
-/// The parser recurses once for each nesting level of the source. The default
-/// of 2 MiB for a thread is less than the main thread has on Linux.
-const WORKER_STACK_BYTES: usize = 64 << 20;
+pub(crate) const WORKER_STACK_BYTES: usize = 64 << 20;
 
 #[derive(Parser, Debug)]
 #[command(name = "vuff", version, about = "SystemVerilog formatter (ruff-style)")]
@@ -43,19 +39,16 @@ enum Cmd {
     /// Lint one or more SystemVerilog files.
     Lint(lint::LintArgs),
     /// Run the SystemVerilog language server over stdio.
-    Server(ServerArgs),
+    Server {
+        /// Write debug logs to `vuff-server.log`.
+        #[arg(short, long)]
+        debug: bool,
+    },
     /// Show the resolved configuration.
     Config {
         #[command(subcommand)]
         action: ConfigCmd,
     },
-}
-
-#[derive(Parser, Debug)]
-struct ServerArgs {
-    /// Write debug logs to `vuff-server.log`.
-    #[arg(short, long)]
-    debug: bool,
 }
 
 #[derive(Parser, Debug)]
@@ -72,8 +65,7 @@ struct FormatArgs {
     /// Rewrite each input file in place. Mutually exclusive with `--output`.
     #[arg(short = 'i', long = "inplace", conflicts_with = "output")]
     inplace: bool,
-    /// Write formatted output to this path instead of stdout. Only valid with a
-    /// single input (one file or stdin). Mutually exclusive with `--inplace`.
+    /// Write formatted output to this path instead of stdout.
     #[arg(short = 'o', long = "output")]
     output: Option<PathBuf>,
     /// Filename associated with stdin (used for config discovery).
@@ -82,8 +74,7 @@ struct FormatArgs {
     /// Explicit path to `vuff.toml`.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Fail if a format pass does not parse-round-trip. Always on; kept for
-    /// symmetry with future debug flags.
+    /// Fail if a format pass does not parse-round-trip.
     #[arg(long)]
     assert_stable: bool,
 }
@@ -92,7 +83,6 @@ struct FormatArgs {
 enum ConfigCmd {
     /// Print the resolved configuration as TOML.
     Show {
-        /// Explicit path to `vuff.toml`.
         #[arg(long)]
         config: Option<PathBuf>,
     },
@@ -109,30 +99,106 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<u8> {
-    let cli = Cli::parse();
-    rayon::ThreadPoolBuilder::new()
-        .stack_size(WORKER_STACK_BYTES)
-        .build_global()
-        .context("start the worker threads")?;
-    match cli.command {
+    match Cli::parse().command {
         Cmd::Format(args) => run_format(&args),
         Cmd::Lint(args) => lint::run(&args),
-        Cmd::Server(args) => run_server(args),
+        Cmd::Server { debug } => {
+            vuff_server::run_stdio(debug).context("run language server")?;
+            Ok(exit::OK)
+        }
         Cmd::Config {
             action: ConfigCmd::Show { config },
         } => run_config_show(config.as_deref()).map(|()| exit::OK),
     }
 }
 
-fn run_server(args: ServerArgs) -> Result<u8> {
-    vuff_server::run_stdio(args.debug).context("run language server")?;
-    Ok(exit::OK)
+/// Run `f` over `items` with 64 MiB stacks: inline/single worker for ≤1 item,
+/// rayon pool only when multiple files benefit from parallelism.
+pub(crate) fn run_parallel<T: Sync, R: Send>(
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync + Send,
+) -> Result<Vec<R>> {
+    match items {
+        [] => Ok(Vec::new()),
+        [one] => std::thread::scope(|s| {
+            let h = std::thread::Builder::new()
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn_scoped(s, || f(one))
+                .context("start worker thread")?;
+            Ok(vec![h.join().expect("worker panicked")])
+        }),
+        many => {
+            let _ = rayon::ThreadPoolBuilder::new()
+                .stack_size(WORKER_STACK_BYTES)
+                .build_global();
+            Ok(many.par_iter().map(f).collect())
+        }
+    }
+}
+
+pub(crate) fn collect_inputs<S>(
+    targets: &[PathBuf],
+    mut settings_for: impl FnMut(&Path) -> Result<(S, PathFilter)>,
+) -> Result<Vec<(PathBuf, Arc<S>)>> {
+    let mut seen = HashSet::new();
+    let mut dir_cache: HashMap<PathBuf, (Arc<S>, PathFilter)> = HashMap::new();
+    let mut inputs = Vec::new();
+    for target in targets {
+        let dir_key = if target.is_dir() {
+            target.clone()
+        } else {
+            target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
+        };
+        let (settings, exclude) = if let Some(cached) = dir_cache.get(&dir_key) {
+            (Arc::clone(&cached.0), cached.1.clone())
+        } else {
+            let (s, ex) = settings_for(target)?;
+            let s = Arc::new(s);
+            dir_cache.insert(dir_key, (Arc::clone(&s), ex.clone()));
+            (s, ex)
+        };
+        for file in sv_files(target)? {
+            let id = file
+                .canonicalize()
+                .with_context(|| format!("read {}", file.display()))?;
+            if !exclude.excludes(&file) && seen.insert(id) {
+                inputs.push((file, Arc::clone(&settings)));
+            }
+        }
+    }
+    Ok(inputs)
+}
+
+fn sv_files(target: &Path) -> Result<Vec<PathBuf>> {
+    if target.is_file() {
+        return Ok(vec![target.to_path_buf()]);
+    }
+    let mut files = Vec::new();
+    for entry in ignore::WalkBuilder::new(target)
+        .follow_links(false)
+        .sort_by_file_path(Path::cmp)
+        .build()
+    {
+        let entry = entry.context("walk")?;
+        let is_sv = entry
+            .path()
+            .extension()
+            .is_some_and(|ext| matches!(ext.to_str(), Some("sv" | "svh" | "v" | "vh")));
+        if is_sv && entry.file_type().is_some_and(|k| k.is_file()) {
+            files.push(entry.into_path());
+        }
+    }
+    Ok(files)
 }
 
 fn resolve_config(explicit: Option<&Path>, start: &Path) -> Result<ResolvedConfig> {
-    let env = std::env::var_os("VUFF_CONFIG");
-    let resolved = load_config(explicit, env.as_deref(), start).context("load config")?;
-    LintSettings::resolve(resolved.clone(), &Overrides::default()).context("load config")?;
+    let resolved = load_config(explicit, std::env::var_os("VUFF_CONFIG").as_deref(), start)
+        .context("load config")?;
+    LintSettings::validate(&resolved).context("load config")?;
     Ok(resolved)
 }
 
@@ -144,7 +210,7 @@ fn run_format(args: &FormatArgs) -> Result<u8> {
         return run_stdin(args);
     }
 
-    let inputs = files::collect(&args.paths, |target| {
+    let inputs = collect_inputs(&args.paths, |target| {
         let config = resolve_config(args.config.as_deref(), target)?;
         Ok((config.options, config.exclude))
     })?;
@@ -155,15 +221,14 @@ fn run_format(args: &FormatArgs) -> Result<u8> {
         );
     }
 
-    let results: Vec<Result<Emitted>> = inputs
-        .par_iter()
-        .map(|(path, options)| {
-            let (src, out) = format_file(path, options)?;
-            emit(Some(path), &src, &out, args)
-        })
-        .collect();
-    let mut any_change = false;
-    let mut failed = false;
+    let results = run_parallel(&inputs, |(path, options)| {
+        let src =
+            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        let out =
+            format_source(&src, options).with_context(|| format!("format {}", path.display()))?;
+        emit(Some(path), &src, &out, args)
+    })?;
+    let (mut any_change, mut failed) = (false, false);
     for result in results {
         match result {
             Ok(emitted) => any_change |= emitted.print()?,
@@ -173,7 +238,6 @@ fn run_format(args: &FormatArgs) -> Result<u8> {
             }
         }
     }
-
     Ok(if failed {
         exit::ERROR
     } else if (args.check || args.diff) && any_change {
@@ -193,14 +257,21 @@ fn run_stdin(args: &FormatArgs) -> Result<u8> {
     std::io::stdin()
         .read_to_string(&mut src)
         .context("read stdin")?;
-    let is_excluded = args
+    let excluded = args
         .stdin_filename
         .as_deref()
-        .is_some_and(|path| config.exclude.excludes(path));
-    let out = if is_excluded {
+        .is_some_and(|p| config.exclude.excludes(p));
+    let out = if excluded {
         src.clone()
     } else {
-        format_source(&src, &config.options).context("format stdin")?
+        let options = config.options;
+        std::thread::scope(|s| {
+            let h = std::thread::Builder::new()
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn_scoped(s, || format_source(&src, &options))
+                .context("start worker thread")?;
+            h.join().expect("worker panicked").context("format stdin")
+        })?
     };
     let changed = emit(args.stdin_filename.as_deref(), &src, &out, args)?.print()?;
     Ok(if (args.check || args.diff) && changed {
@@ -210,13 +281,6 @@ fn run_stdin(args: &FormatArgs) -> Result<u8> {
     })
 }
 
-fn format_file(path: &Path, options: &FormatOptions) -> Result<(String, String)> {
-    let src = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let out = format_source(&src, options).with_context(|| format!("format {}", path.display()))?;
-    Ok((src, out))
-}
-
-/// The outcome for one input, kept until the inputs before it are printed.
 struct Emitted {
     changed: bool,
     stdout: String,
@@ -278,51 +342,45 @@ fn run_config_show(explicit: Option<&Path>) -> Result<()> {
     println!("[option]");
     println!("line_width = {}", opts.line_width);
     println!("indent_width = {}", opts.indent_width);
-    println!("indent_style = {:?}", indent_style_name(opts.indent_style));
+    println!(
+        "indent_style = {:?}",
+        match opts.indent_style {
+            IndentStyle::Spaces => "spaces",
+            IndentStyle::Tabs => "tabs",
+        }
+    );
     let exclude: Vec<&str> = resolved.exclude.patterns().collect();
     println!("exclude = {exclude:?}");
     println!("linter = {}", resolved.linter);
-    for (key, value) in &resolved.lint_options {
-        println!("{key} = {value}");
+    for (k, v) in &resolved.lint_options {
+        println!("{k} = {v}");
     }
-    println!();
-    println!("[format]");
-    println!("begin_style = {:?}", begin_style_name(opts.begin_style));
+    println!("\n[format]");
+    println!(
+        "begin_style = {:?}",
+        match opts.begin_style {
+            BeginStyle::KAndR => "k_and_r",
+            BeginStyle::Allman => "allman",
+        }
+    );
     println!("wrap_default_nettype = {}", opts.wrap_default_nettype);
-    println!();
-    println!("[verilog]");
-    let verilog = settings.verilog();
-    println!("include_paths = {:?}", verilog.include_paths);
-    let defines: Vec<String> = verilog.defines.iter().map(ToString::to_string).collect();
+    println!("\n[verilog]");
+    let v = settings.verilog();
+    println!("include_paths = {:?}", v.include_paths);
+    let defines: Vec<String> = v.defines.iter().map(ToString::to_string).collect();
     println!("defines = {defines:?}");
-    println!("plugins = {:?}", verilog.plugins);
+    println!("plugins = {:?}", v.plugins);
     if settings.rules().next().is_none() {
-        println!();
-        println!("[syntaxrules]");
+        println!("\n[syntaxrules]");
         for rule in DEFAULT_RULES {
             println!("{rule} = false");
         }
     }
     for (section, rules) in settings.rules() {
-        println!();
-        println!("[{section}]");
+        println!("\n[{section}]");
         for rule in rules {
             println!("{rule} = true");
         }
     }
     Ok(())
-}
-
-fn indent_style_name(value: IndentStyle) -> &'static str {
-    match value {
-        IndentStyle::Spaces => "spaces",
-        IndentStyle::Tabs => "tabs",
-    }
-}
-
-fn begin_style_name(value: BeginStyle) -> &'static str {
-    match value {
-        BeginStyle::KAndR => "k_and_r",
-        BeginStyle::Allman => "allman",
-    }
 }
