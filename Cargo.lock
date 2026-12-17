@@ -1255,7 +1255,7 @@ dependencies = [
 [[package]]
 name = "sv-parser"
 version = "0.13.5"
-source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#e22d26cba38ab923fa4be7372ea9b7c397de498a"
+source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#bd10fbb1b8080aa0f2314adb3b00e0e62621f62b"
 dependencies = [
  "nom",
  "nom-greedyerror",
@@ -1268,7 +1268,7 @@ dependencies = [
 [[package]]
 name = "sv-parser-error"
 version = "0.13.5"
-source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#e22d26cba38ab923fa4be7372ea9b7c397de498a"
+source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#bd10fbb1b8080aa0f2314adb3b00e0e62621f62b"
 dependencies = [
  "thiserror 2.0.18",
 ]
@@ -1276,7 +1276,7 @@ dependencies = [
 [[package]]
 name = "sv-parser-macros"
 version = "0.13.5"
-source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#e22d26cba38ab923fa4be7372ea9b7c397de498a"
+source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#bd10fbb1b8080aa0f2314adb3b00e0e62621f62b"
 dependencies = [
  "quote",
  "syn 2.0.117",
@@ -1285,7 +1285,7 @@ dependencies = [
 [[package]]
 name = "sv-parser-parser"
 version = "0.13.5"
-source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#e22d26cba38ab923fa4be7372ea9b7c397de498a"
+source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#bd10fbb1b8080aa0f2314adb3b00e0e62621f62b"
 dependencies = [
  "nom",
  "nom-greedyerror",
@@ -1301,7 +1301,7 @@ dependencies = [
 [[package]]
 name = "sv-parser-pp"
 version = "0.13.5"
-source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#e22d26cba38ab923fa4be7372ea9b7c397de498a"
+source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#bd10fbb1b8080aa0f2314adb3b00e0e62621f62b"
 dependencies = [
  "nom",
  "nom-greedyerror",
@@ -1313,7 +1313,7 @@ dependencies = [
 [[package]]
 name = "sv-parser-syntaxtree"
 version = "0.13.5"
-source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#e22d26cba38ab923fa4be7372ea9b7c397de498a"
+source = "git+https://github.com/KelvinChung2000/sv-parser?branch=master#bd10fbb1b8080aa0f2314adb3b00e0e62621f62b"
 dependencies = [
  "regex",
  "sv-parser-macros",
