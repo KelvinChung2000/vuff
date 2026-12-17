@@ -42,6 +42,58 @@ struct UndefinedMacros {
 }
 
 impl UndefinedMacros {
+    /// Every macro that `source` calls, unless `source` defines it or
+    /// tests it in a conditional directive. The preprocessor reports one
+    /// undefined macro for each run, so this saves one run for each name.
+    fn called_in(source: &str, known: &Defines) -> Self {
+        let calls = macro_calls(source);
+        let resolved: HashSet<&str> = calls
+            .iter()
+            .filter_map(|call| match call {
+                MacroMention::DefinedOrTested(name) => Some(*name),
+                MacroMention::Called { .. } => None,
+            })
+            .collect();
+        let mut undefined = Self::default();
+        let mut seen = HashSet::new();
+        for call in calls {
+            let MacroMention::Called {
+                name,
+                has_arguments,
+            } = call
+            else {
+                continue;
+            };
+            if resolved.contains(name) || known.contains_key(name) {
+                continue;
+            }
+            if seen.insert(name) {
+                undefined.names.push(name.to_owned());
+            }
+            if !has_arguments {
+                undefined.without_arguments.insert(name.to_owned());
+            }
+        }
+        undefined
+    }
+
+    fn names_in(&self, marked: &str) -> Vec<String> {
+        let used: HashSet<usize> = marked
+            .split(MARKER_PREFIX)
+            .skip(1)
+            .filter_map(|rest| {
+                let digits = rest.find(|c: char| !c.is_ascii_digit());
+                rest[..digits.unwrap_or(rest.len())].parse().ok()
+            })
+            .collect();
+        self.names
+            .iter()
+            .enumerate()
+            .filter(|(marker, _)| used.contains(marker))
+            .map(|(_, name)| name.clone())
+            .collect()
+    }
+
     fn define(&self, known: &Defines, body: impl Fn(usize) -> Option<String>) -> Defines {
         self.names
             .iter()
@@ -76,7 +128,12 @@ pub(crate) fn stand_ins(
     path: &Path,
     inputs: &ParseInputs,
 ) -> Result<StandIns, Error> {
-    let mut undefined = UndefinedMacros::default();
+    let resolves_includes = !inputs.include_paths.is_empty() && source.contains("`include");
+    let mut undefined = if resolves_includes {
+        UndefinedMacros::default()
+    } else {
+        UndefinedMacros::called_in(source, &inputs.defines)
+    };
     let marked = loop {
         let markers = undefined.define(&inputs.defines, |marker| {
             Some(format!("{MARKER_PREFIX}{marker}"))
@@ -90,12 +147,6 @@ pub(crate) fn stand_ins(
             Err(error) => return Err(error),
         }
     };
-    if undefined.names.is_empty() {
-        return Ok(StandIns {
-            defines: inputs.defines.clone(),
-            undefined_macros: Vec::new(),
-        });
-    }
     let mut roles: BTreeMap<usize, Role> = BTreeMap::new();
     for (marker, role) in Scanner::new(&undefined, &lex(&without_directives(&marked))).roles() {
         roles
@@ -103,14 +154,90 @@ pub(crate) fn stand_ins(
             .and_modify(|known| *known = role.max(*known))
             .or_insert(role);
     }
+    if roles.is_empty() {
+        return Ok(StandIns {
+            defines: inputs.defines.clone(),
+            undefined_macros: undefined.names_in(marked.text()),
+        });
+    }
     let defines = undefined.define(&inputs.defines, |marker| {
         let role = roles.get(&marker).copied().unwrap_or(Role::Items);
         role.body().map(str::to_owned)
     });
     Ok(StandIns {
         defines,
-        undefined_macros: undefined.names,
+        undefined_macros: undefined.names_in(marked.text()),
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MacroMention<'a> {
+    Called { name: &'a str, has_arguments: bool },
+    DefinedOrTested(&'a str),
+}
+
+fn macro_calls(source: &str) -> Vec<MacroMention<'_>> {
+    let mut mentions = Vec::new();
+    let mut rest = source;
+    while let Some(at) = rest.find(['`', '"', '/']) {
+        rest = &rest[at..];
+        let skipped = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if rest.starts_with("/*") {
+            rest.find("*/").map_or(rest.len(), |end| end + "*/".len())
+        } else if rest.starts_with('"') {
+            string_len(rest)
+        } else if rest.starts_with("``") || rest.starts_with("`\"") || rest.starts_with("`\\") {
+            rest.chars().take(2).map(char::len_utf8).sum()
+        } else if let Some(text) = rest.strip_prefix('`') {
+            let name = leading_word(text);
+            let tail = text[name.len()..].trim_start_matches([' ', '\t']);
+            match name {
+                "" => {}
+                "define" | "undef" | "ifdef" | "ifndef" | "elsif" => {
+                    mentions.push(MacroMention::DefinedOrTested(leading_word(tail)));
+                }
+                _ if is_directive(name) => {}
+                _ => mentions.push(MacroMention::Called {
+                    name,
+                    has_arguments: tail.starts_with('('),
+                }),
+            }
+            "`".len() + name.len()
+        } else {
+            "/".len()
+        };
+        rest = &rest[skipped..];
+    }
+    mentions
+}
+
+fn leading_word(text: &str) -> &str {
+    let end = text.find(|c| !is_word_char(c)).unwrap_or(text.len());
+    &text[..end]
+}
+
+fn is_directive(name: &str) -> bool {
+    matches!(
+        name,
+        "__FILE__"
+            | "__LINE__"
+            | "begin_keywords"
+            | "celldefine"
+            | "default_nettype"
+            | "else"
+            | "end_keywords"
+            | "endcelldefine"
+            | "endif"
+            | "include"
+            | "line"
+            | "nounconnected_drive"
+            | "pragma"
+            | "resetall"
+            | "timescale"
+            | "unconnected_drive"
+            | "undefineall"
+    )
 }
 
 fn without_directives(marked: &PreprocessedText) -> String {
@@ -450,4 +577,30 @@ fn expects_operand(word: &str) -> bool {
             | "void"
             | "wire"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_scan_finds_every_undefined_macro() {
+        for (source, names, without_arguments) in [
+            ("`A `B(1) `A", vec!["A", "B"], vec!["A"]),
+            ("`define A 1\n`A `B", vec!["B"], vec!["B"]),
+            (
+                "`ifdef A\n`A\n`elsif B\n`B\n`endif `C(x)",
+                vec!["C"],
+                vec![],
+            ),
+            ("`KNOWN `timescale 1ns/1ps\n`__LINE__", vec![], vec![]),
+            ("// `A\n/* `B */ \"`C\" `D (x)", vec!["D"], vec![]),
+        ] {
+            let known = Defines::from([("KNOWN".to_owned(), None)]);
+            let undefined = UndefinedMacros::called_in(source, &known);
+            assert_eq!(undefined.names, names, "{source}");
+            let expected = without_arguments.into_iter().map(str::to_owned).collect();
+            assert_eq!(undefined.without_arguments, expected, "{source}");
+        }
+    }
 }
