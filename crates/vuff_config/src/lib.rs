@@ -46,6 +46,8 @@ pub struct OptionSection {
     /// with `/` separators and without a leading `./`.
     /// `vuff format` and `vuff lint` both skip a file that matches one.
     pub exclude: Option<Vec<String>>,
+    #[serde(flatten)]
+    other: toml::Table,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -151,6 +153,8 @@ impl PathFilter {
 pub struct ResolvedConfig {
     pub options: FormatOptions,
     pub exclude: PathFilter,
+    /// `[option]` keys that only the linter can recognise.
+    pub lint_options: Vec<String>,
     pub source: ConfigSource,
 }
 
@@ -227,19 +231,21 @@ pub fn load_config(
     search_start: &Path,
 ) -> Result<ResolvedConfig, ConfigError> {
     let source = resolve_source(explicit, env_override, search_start)?;
-    let (options, exclude) = match &source {
-        ConfigSource::Defaults => (FormatOptions::default(), PathFilter::default()),
+    let (options, exclude, lint_options) = match &source {
+        ConfigSource::Defaults => (FormatOptions::default(), PathFilter::default(), Vec::new()),
         ConfigSource::File(path) => {
             let cfg = parse_config(&std::fs::read_to_string(path)?)?;
             (
                 FormatOptions::resolve(&cfg.option, &cfg.format),
                 PathFilter::new(cfg.option.exclude.as_deref().unwrap_or_default())?,
+                cfg.option.other.keys().cloned().collect(),
             )
         }
     };
     Ok(ResolvedConfig {
         options,
         exclude,
+        lint_options,
         source,
     })
 }

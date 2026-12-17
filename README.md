@@ -176,7 +176,8 @@ wrap_default_nettype = false
 
 Settings that must agree between linting and formatting live under
 `[option]`. Formatter-only behavior lives under `[format]`. An unknown
-`[format]` key is an error.
+`[format]` key is an error. `[option]` also accepts the `svlint` options and
+rejects any other key.
 
 `exclude` is a list of regular expressions. `vuff format` and `vuff lint`
 skip every file whose path matches one. The path is the one given on the

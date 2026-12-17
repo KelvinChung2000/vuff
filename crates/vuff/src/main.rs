@@ -240,7 +240,9 @@ fn run_server(args: ServerArgs) -> Result<u8> {
 
 fn resolve_config(explicit: Option<&Path>, start: &Path) -> Result<ResolvedConfig> {
     let env = std::env::var_os("VUFF_CONFIG");
-    load_config(explicit, env.as_deref(), start).context("load config")
+    let resolved = load_config(explicit, env.as_deref(), start).context("load config")?;
+    vuff_linter::check_lint_options(&resolved.lint_options).context("load config")?;
+    Ok(resolved)
 }
 
 fn run_format(args: &FormatArgs) -> Result<u8> {

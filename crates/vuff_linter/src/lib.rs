@@ -23,6 +23,8 @@ pub enum LinterConfigError {
     TomlSerialize(#[from] toml::ser::Error),
     #[error(transparent)]
     VuffConfig(#[from] vuff_config::ConfigError),
+    #[error("unknown option `{0}` under [option]")]
+    UnknownOption(String),
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +40,7 @@ pub fn load_config(
     search_start: &Path,
 ) -> Result<ResolvedLintConfig, LinterConfigError> {
     let shared = vuff_config::load_config(explicit, env_override, search_start)?;
+    check_lint_options(&shared.lint_options)?;
     let config = match &shared.source {
         ConfigSource::Defaults => config_from_vuff_toml("")?,
         ConfigSource::File(path) => config_from_vuff_toml(&std::fs::read_to_string(path)?)?,
@@ -46,6 +49,21 @@ pub fn load_config(
         config,
         exclude: shared.exclude,
         source: shared.source,
+    })
+}
+
+/// Reject an `[option]` key that neither `svlint` nor the language server
+/// reads. `svlint` names that `vuff` sets itself are rejected too.
+pub fn check_lint_options(keys: &[String]) -> Result<(), LinterConfigError> {
+    const SERVER_OPTION: &str = "linter";
+    const SET_BY_VUFF: [&str; 3] = ["textwidth", "indent", "exclude_paths"];
+
+    let known = toml::Table::try_from(svlint::config::Config::new().option)?;
+    let unknown = keys.iter().find(|key| {
+        *key != SERVER_OPTION && (SET_BY_VUFF.contains(&key.as_str()) || !known.contains_key(*key))
+    });
+    unknown.map_or(Ok(()), |key| {
+        Err(LinterConfigError::UnknownOption(key.clone()))
     })
 }
 
@@ -216,6 +234,19 @@ mod tests {
         assert_eq!(cfg.option.textwidth, 120);
         assert_eq!(cfg.option.indent, 4);
         assert_eq!(cfg.option.exclude_paths.len(), 1);
+    }
+
+    #[test]
+    fn unknown_shared_options_are_rejected() {
+        for (key, accepted) in [
+            ("prefix_input", true),
+            ("linter", true),
+            ("line_widht", false),
+            ("textwidth", false),
+        ] {
+            let checked = check_lint_options(&[key.to_owned()]);
+            assert_eq!(checked.is_ok(), accepted, "{key}");
+        }
     }
 
     #[test]
