@@ -288,24 +288,24 @@ module picorv32 #(
                 .pcpi_ready(pcpi_mul_ready)
             );
         end else if (ENABLE_MUL) begin
-                picorv32_pcpi_mul pcpi_mul (
-                    .clk (clk),
-                    .resetn (resetn),
-                    .pcpi_valid(pcpi_valid),
-                    .pcpi_insn (pcpi_insn),
-                    .pcpi_rs1 (pcpi_rs1),
-                    .pcpi_rs2 (pcpi_rs2),
-                    .pcpi_wr (pcpi_mul_wr),
-                    .pcpi_rd (pcpi_mul_rd),
-                    .pcpi_wait (pcpi_mul_wait),
-                    .pcpi_ready(pcpi_mul_ready)
-                );
-            end else begin
-                assign pcpi_mul_wr = 0;
-                assign pcpi_mul_rd = 32'bx;
-                assign pcpi_mul_wait = 0;
-                assign pcpi_mul_ready = 0;
-            end endgenerate
+            picorv32_pcpi_mul pcpi_mul (
+                .clk (clk),
+                .resetn (resetn),
+                .pcpi_valid(pcpi_valid),
+                .pcpi_insn (pcpi_insn),
+                .pcpi_rs1 (pcpi_rs1),
+                .pcpi_rs2 (pcpi_rs2),
+                .pcpi_wr (pcpi_mul_wr),
+                .pcpi_rd (pcpi_mul_rd),
+                .pcpi_wait (pcpi_mul_wait),
+                .pcpi_ready(pcpi_mul_ready)
+            );
+        end else begin
+            assign pcpi_mul_wr = 0;
+            assign pcpi_mul_rd = 32'bx;
+            assign pcpi_mul_wait = 0;
+            assign pcpi_mul_ready = 0;
+        end endgenerate
 
     generate if (ENABLE_DIV) begin
             picorv32_pcpi_div pcpi_div (
@@ -1205,17 +1205,17 @@ module picorv32 #(
             (* parallel_case *)
             case (1'b1)
                 instr_jal:
-                decoded_imm <= decoded_imm_j;
+                    decoded_imm <= decoded_imm_j;
                 |{instr_lui, instr_auipc}:
-                decoded_imm <= mem_rdata_q[31:12] << 12;
+                    decoded_imm <= mem_rdata_q[31:12] << 12;
                 |{instr_jalr, is_lb_lh_lw_lbu_lhu, is_alu_reg_imm}:
-                decoded_imm <= $signed(mem_rdata_q[31:20]);
+                    decoded_imm <= $signed(mem_rdata_q[31:20]);
                 is_beq_bne_blt_bge_bltu_bgeu:
-                decoded_imm <= $signed({mem_rdata_q[31], mem_rdata_q[7], mem_rdata_q[30:25], mem_rdata_q[11:8], 1'b0});
+                    decoded_imm <= $signed({mem_rdata_q[31], mem_rdata_q[7], mem_rdata_q[30:25], mem_rdata_q[11:8], 1'b0});
                 is_sb_sh_sw:
-                decoded_imm <= $signed({mem_rdata_q[31:25], mem_rdata_q[11:7]});
+                    decoded_imm <= $signed({mem_rdata_q[31:25], mem_rdata_q[11:7]});
                 default:
-                decoded_imm <= 1'bx;
+                    decoded_imm <= 1'bx;
             endcase
         end
 
@@ -1336,36 +1336,36 @@ module picorv32 #(
         (* parallel_case, full_case *)
         case (1'b1)
             instr_beq:
-            alu_out_0 = alu_eq;
+                alu_out_0 = alu_eq;
             instr_bne:
-            alu_out_0 = !alu_eq;
+                alu_out_0 = !alu_eq;
             instr_bge:
-            alu_out_0 = !alu_lts;
+                alu_out_0 = !alu_lts;
             instr_bgeu:
-            alu_out_0 = !alu_ltu;
+                alu_out_0 = !alu_ltu;
             is_slti_blt_slt && (!TWO_CYCLE_COMPARE || !{instr_beq, instr_bne, instr_bge, instr_bgeu}):
-            alu_out_0 = alu_lts;
+                alu_out_0 = alu_lts;
             is_sltiu_bltu_sltu && (!TWO_CYCLE_COMPARE || !{instr_beq, instr_bne, instr_bge, instr_bgeu}):
-            alu_out_0 = alu_ltu;
+                alu_out_0 = alu_ltu;
         endcase
 
         alu_out = 'bx;
         (* parallel_case, full_case *)
         case (1'b1)
             is_lui_auipc_jal_jalr_addi_add_sub:
-            alu_out = alu_add_sub;
+                alu_out = alu_add_sub;
             is_compare:
-            alu_out = alu_out_0;
+                alu_out = alu_out_0;
             instr_xori || instr_xor:
-            alu_out = reg_op1 ^ reg_op2;
+                alu_out = reg_op1 ^ reg_op2;
             instr_ori || instr_or:
-            alu_out = reg_op1 | reg_op2;
+                alu_out = reg_op1 | reg_op2;
             instr_andi || instr_and:
-            alu_out = reg_op1 & reg_op2;
+                alu_out = reg_op1 & reg_op2;
             BARREL_SHIFTER && (instr_sll || instr_slli):
-            alu_out = alu_shl;
+                alu_out = alu_shl;
             BARREL_SHIFTER && (instr_srl || instr_srli || instr_sra || instr_srai):
-            alu_out = alu_shr;
+                alu_out = alu_shr;
         endcase
 
         `ifdef RISCV_FORMAL_BLACKBOX_ALU
@@ -1712,13 +1712,13 @@ module picorv32 #(
                             (* parallel_case, full_case *)
                             case (1'b1)
                                 instr_rdcycle:
-                                reg_out <= count_cycle[31:0];
+                                    reg_out <= count_cycle[31:0];
                                 instr_rdcycleh && ENABLE_COUNTERS64:
-                                reg_out <= count_cycle[63:32];
+                                    reg_out <= count_cycle[63:32];
                                 instr_rdinstr:
-                                reg_out <= count_instr[31:0];
+                                    reg_out <= count_instr[31:0];
                                 instr_rdinstrh && ENABLE_COUNTERS64:
-                                reg_out <= count_instr[63:32];
+                                    reg_out <= count_instr[63:32];
                             endcase
                             latched_store <= 1;
                             cpu_state <= cpu_state_fetch;
@@ -3128,7 +3128,7 @@ module picorv32_wb #(
                     state <= IDLE;
                 end
                 default:
-                state <= IDLE;
+                    state <= IDLE;
             endcase
         end
     end

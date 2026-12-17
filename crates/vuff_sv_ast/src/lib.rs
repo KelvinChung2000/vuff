@@ -11,10 +11,11 @@
 //! as written. `` `include `` directives are never expanded.
 
 pub use sv_parser::{
-    ConditionalExpression, DirectiveDetail, DirectiveKind, DirectiveSpan, FunctionStatementOrNull,
-    IfdefBranch, IfdefBranchKind, IfdefChain, IncludeDirective, Locate, MacroDef, MacroDefArg,
-    MacroUsage, NodeEvent, PpRange, PreprocessedText, RefNode, Statement, StatementItem,
-    StatementOrNull, SyntaxTree,
+    ClassConstructorDeclaration, ConditionalExpression, ConstraintExpression, ConstraintSet,
+    DirectiveDetail, DirectiveKind, DirectiveSpan, FunctionStatementOrNull, GenerateBlock,
+    GenerateItem, IfGenerateConstruct, IfdefBranch, IfdefBranchKind, IfdefChain, IncludeDirective,
+    Locate, MacroDef, MacroDefArg, MacroUsage, ModuleItem, NodeEvent, PpRange, PreprocessedText,
+    RefNode, Statement, StatementItem, StatementOrNull, SyntaxTree,
 };
 
 use std::path::Path;

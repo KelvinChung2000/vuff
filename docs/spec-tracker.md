@@ -40,10 +40,6 @@ crates/vuff_sv_formatter/src/
   tokens/             spacing, delimiter, keyword tables
   source_text/        Annex A.1 — file root, descriptions
   module/             Annex A.1.3, A.1.4 — module decls, ports, parameters
-  interface/          Annex A.1.5 — interface decls (skip-v0.1)
-  program/            Annex A.1.6 — program decls (skip-v0.1)
-  class/              Annex A.1.9 — class decls (skip-v0.1)
-  pkg/                Annex A.1.10 — package items (skip-v0.1)
   decl/               Annex A.2 — net/variable/parameter declarations
   instantiation/      Annex A.4 — gate + module instantiation
   always/             Annex A.6.2 — always_ff / always_comb / always_latch
@@ -51,8 +47,6 @@ crates/vuff_sv_formatter/src/
   expr/               Annex A.8 — expressions
   attribute/          Annex A.9.1 — (* ... *)
 ```
-
-Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 
 ## Annex A.1 — Source text
 
@@ -64,12 +58,13 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | A.1.3 module ports | `ListOfPorts`, `ListOfPortDeclarations`, `NonansiPortDeclaration`, `AnsiPortDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs`, `list/port_columns.rs` | 12, 40, 41, 42, 43, 87, 88, 89, 90, 91, 170, 173, 177 |
 | A.1.4 module items | `ModuleItem`, `ModuleOrGenerateItem` | done | (pass-through tokens) | 116, 117 |
 | A.1.4 module declaration | `ModuleDeclarationAnsi`, `ModuleDeclarationNonansi` | done | `module/module_declaration.rs` | 01, 02, 03, 04, 30, 31, 32, 33, 34, 35 |
-| A.1.5 interface declaration | `InterfaceDeclaration*` | skip-v0.1 | — | — |
-| A.1.6 program declaration | `ProgramDeclaration*` | skip-v0.1 | — | — |
-| A.1.7 checker declaration | `CheckerDeclaration` | skip-v0.1 | — | — |
-| A.1.8 class | `ClassDeclaration`, `ClassItem` | skip-v0.1 | — | — |
-| A.1.9 configuration source | `ConfigDeclaration` | skip-v0.1 | — | — |
-| A.1.10 package | `PackageDeclaration`, `PackageItem` | done | `indent_map.rs` | 133, 135 |
+| A.1.5 configuration source | `ConfigDeclaration` | skip-v0.1 | — | — |
+| A.1.6 interface declaration | `InterfaceDeclaration*` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
+| A.1.7 program declaration | `ProgramDeclaration*` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
+| A.1.8 checker declaration | `CheckerDeclaration` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
+| A.1.9 class | `ClassDeclaration`, `ClassItem` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
+| A.1.10 constraints | `ConstraintDeclaration`, `ConstraintSet` | done | `indent_map.rs`, `stmt/boundaries.rs` | 181, 182 |
+| A.1.11 package | `PackageDeclaration`, `PackageItem` | done | `indent_map.rs` | 133, 135 |
 | A.1.11 preprocessor | (handled by sv-parser preprocessor) | done | — | (implicit) |
 
 ## Annex A.2 — Declarations
@@ -88,9 +83,9 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | A.2.6 function declarations | `FunctionDeclaration`, `FunctionBodyDeclaration` | done | `indent_map.rs` | 119, 122 |
 | A.2.7 task declarations | `TaskDeclaration` | done | `indent_map.rs` | 120 |
 | A.2.8 block item declarations | `BlockItemDeclaration` | done | `indent_map.rs` | 121 |
-| A.2.9 interface declarations | modports etc. | skip-v0.1 | — | — |
-| A.2.10 assertion declarations | `SequenceDeclaration`, `PropertyDeclaration` | skip-v0.1 | — | — |
-| A.2.11 covergroup | `CovergroupDeclaration` | skip-v0.1 | — | — |
+| A.2.9 interface declarations | modports etc. | done | `stmt/boundaries.rs` | 181, 182 |
+| A.2.10 assertion declarations | `SequenceDeclaration`, `PropertyDeclaration` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
+| A.2.11 covergroup | `CovergroupDeclaration` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
 
 ## Annex A.3–A.5 — Primitives, instantiation, UDP
 
@@ -99,7 +94,7 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | A.3 primitive instances | gate-level primitives | done | (pass-through tokens) | 114 |
 | A.4.1 module instantiation | `ModuleInstantiation`, `HierarchicalInstance`, `NamedPortConnection`, `OrderedPortConnection` | done | `list/openers.rs`, `list/line_breaks.rs` | 24, 116, 117, 118, 143, 144, 145, 146, 172, 173 |
 | A.4.1 parameter override | `NamedParameterAssignment`, `OrderedParameterAssignment` | done | `list/openers.rs` | 117 |
-| A.4.2 generate | `GenerateRegion`, `LoopGenerateConstruct`, `IfGenerateConstruct` | done | `tokens/delimiters.rs`, `indent_map.rs` | 11, 123, 124, 125, 126 |
+| A.4.2 generate | `GenerateRegion`, `LoopGenerateConstruct`, `IfGenerateConstruct` | done | `tokens/delimiters.rs`, `indent_map.rs` | 11, 123, 124, 125, 126, 183 |
 | A.4.2 case-generate | `CaseGenerateConstruct` | done | `indent_map.rs`, `stmt/reset_mask.rs` | 140 |
 | A.5 UDP | `UdpDeclaration` | skip-v0.1 | — | — |
 
@@ -115,13 +110,19 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | A.6.4 statements | `StatementOrNull`, `Statement` | done | `stmt/boundaries.rs`, `indent_map.rs` | all |
 | A.6.5 timing control | `DelayControl`, `EventControl`, `CycleDelay` | done | `expr/prefix_operator.rs` (`@(*)`) | 10, 136, 165 |
 | A.6.6 conditional | `ConditionalStatement`, `UniquePriority`, `CondPredicate` | done | `indent_map.rs` | 16, 51, 54 |
-| A.6.7 case | `CaseStatementNormal`, `CaseStatementInside`, `CaseStatementMatches`, `CaseItemNondefault`, `CaseItemDefault` | done | `indent_map.rs` | 11, 29, 48, 53 |
+| A.6.7 case | `CaseStatementNormal`, `CaseStatementInside`, `CaseStatementMatches`, `CaseItemNondefault`, `CaseItemDefault` | done | `indent_map.rs` | 11, 29, 48, 53, 183 |
 | A.6.8 patterns | `PatternAny`, `PatternIdentifier`, `PatternConcat` | skip-v0.1 | — | — |
 | A.6.8 looping | `LoopStatement`, `ForInitialization`, `ForStep` | done | `indent_map.rs` | 52 |
 | A.6.9 subroutine calls | `SubroutineCallStatement`, `SystemTfCall`, `TfCall` | done | (pass-through tokens) | 106, 107, 109 |
 | A.6.10 assertion stmts | `ConcurrentAssertionItem`, `ImmediateAssertionStatement` | skip-v0.1 | — | — |
-| A.6.11 clocking | `ClockingDeclaration` | skip-v0.1 | — | — |
+| A.6.11 clocking | `ClockingDeclaration` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
 | A.6.12 randsequence | `RandsequenceStatement` | skip-v0.1 | — | — |
+
+## Annex A.7 — Specify section
+
+| Production | Node | Status | Owner | Goldens |
+|---|---|---|---|---|
+| A.7.1 specify block | `SpecifyBlock` | done | `indent_map.rs` | 181, 182 |
 
 ## Annex A.8 — Expressions
 
@@ -161,10 +162,11 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 | `begin_style = k_and_r` | done | `stmt/seq_block.rs` | 08, 44, 45, 46 |
 | `begin_style = allman` | done | `stmt/seq_block.rs` | 09, 47 |
 | Block label `: name` suppresses continuation indent | done | `verbatim.rs` (label_pending) | 44, 45, 47 |
-| Port list one-per-line layout (newline-triggered) | done | `list/line_breaks.rs`, `list/port_columns.rs` | 13, 130, 131, 132, 170, 171, 173, 175 |
+| Port list one-per-line layout (newline-triggered) | done | `list/line_breaks.rs`, `list/port_columns.rs` | 13, 130, 131, 132, 170, 171, 173, 175, 177 |
 | Space before port-list `(` | done | `list/openers.rs`, `gap.rs` | 12, 40, 41, 42 |
 | Newline-triggered wrap — instantiation port lists | done | `list/wrap_mask.rs`, `list/line_breaks.rs` | 143, 144, 145, 146, 147, 166, 172 |
 | Newline-triggered wrap — generic delimited groups (`(…)`/`{…}`/`[…]`) | done | `list/wrap_mask.rs`, `verbatim.rs` | 148, 149, 150, 151, 169 |
+| An opener or instance name that starts a line sits at statement indent | done | `verbatim.rs`, `stmt/boundaries.rs` | 186, 191 |
 | Auto-wrap on line-width overflow | skip-v0.1 | by design — formatter never wraps unless user inserts a newline; long lines are the user's responsibility | — |
 | Statement continuation indent | done | `stmt/boundaries.rs`, `indent_map.rs` | all |
 | Implicit-begin body indent (if/for/while/always without begin) | done | `indent_map.rs` | 51, 52, 54 |
@@ -178,11 +180,8 @@ Skip-v0.1 directories exist as stubs only; their nodes hit `verbatim.rs`.
 
 ## Out of scope for v0.1 (explicit)
 
-- Generate regions & blocks
-- SVA: `property`, `sequence`, `assert property`, `cover property`
-- `interface`, `package`, `program`, `checker`
-- `class`, `covergroup`
-- `specify` blocks, UDPs
+- SVA statements: `assert property`, `cover property`
+- UDPs
 - `config` / library source
 - Macro expansion inside expressions
 - Format-string awareness for `$display` / `$sformatf`

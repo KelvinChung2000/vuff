@@ -30,6 +30,16 @@ pub(crate) fn parameter_value_pound_mask(tree: &SyntaxTree, tokens: &[Token<'_>]
         matches!(node, RefNode::ParameterValueAssignment(_))
     })
 }
+pub(crate) fn instance_parameter_pound_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
+    opener_mask(tree, tokens, "#", |node| {
+        matches!(
+            node,
+            RefNode::ModuleInstantiation(_)
+                | RefNode::InterfaceInstantiation(_)
+                | RefNode::ProgramInstantiation(_)
+        )
+    })
+}
 
 fn opener_mask(
     tree: &SyntaxTree,

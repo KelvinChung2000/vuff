@@ -25,8 +25,8 @@ use crate::extent::TokenExtent;
 use crate::indent_map::{chain_depth_map, cst_depth_map, place_directive_lines, DirectiveLines};
 use crate::list::line_breaks::{list_layout, ListLayout};
 use crate::list::openers::{
-    ansi_port_list_paren_mask, instance_paren_mask, parameter_port_list_paren_mask,
-    parameter_value_pound_mask, port_list_paren_mask,
+    ansi_port_list_paren_mask, instance_parameter_pound_mask, instance_paren_mask,
+    parameter_port_list_paren_mask, parameter_value_pound_mask, port_list_paren_mask,
 };
 use crate::list::port_columns::port_column_gaps;
 use crate::list::wrap_mask::{wrap_delimiter_masks, WrapMasks};
@@ -56,6 +56,7 @@ pub(crate) struct FormatCtxMasks {
     pub(crate) port_paren: Vec<bool>,
     pub(crate) instance_paren: Vec<bool>,
     pub(crate) param_pound: Vec<bool>,
+    pub(crate) instance_param_pound: Vec<bool>,
     pub(crate) parameter_list_paren: Vec<bool>,
     pub(crate) is_ternary_colon: Vec<bool>,
     pub(crate) concat_open: Vec<bool>,
@@ -98,6 +99,7 @@ impl FormatCtxMasks {
         let port_paren = port_list_paren_mask(tree, tokens);
         let instance_paren = instance_paren_mask(tree, tokens);
         let param_pound = parameter_value_pound_mask(tree, tokens);
+        let instance_param_pound = instance_parameter_pound_mask(tree, tokens);
         let parameter_list_paren = parameter_port_list_paren_mask(tree, tokens);
         let is_ternary_colon = ternary_colon_mask(tree, tokens);
         let (concat_open, concat_close, concat_before_open) = concat_brace_masks(tree, tokens);
@@ -133,6 +135,7 @@ impl FormatCtxMasks {
             port_paren,
             instance_paren,
             param_pound,
+            instance_param_pound,
             parameter_list_paren,
             is_ternary_colon,
             concat_open,

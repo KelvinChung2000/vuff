@@ -130,6 +130,16 @@ pub(crate) fn format_token_range(
         let drops_blank_line = line_break == LineBreak::GroupEdge && !slice.has_visible_segment();
         let follows_source = gap_has_bytes && !slice.is_inline_blank() && !drops_blank_line;
         let column_gap = ctx.column_gaps[global_i];
+        let continues_statement = f.in_statement;
+        let opens_list = |i: usize| {
+            m.wrap.open[i] || m.instance_paren[i] || m.port_paren[i] || m.parameter_list_paren[i]
+        };
+        let starts_at_statement_depth = opens_list(global_i)
+            || m.instance_param_pound[global_i]
+            || (t.text == "#" && global_i + 1 < ctx.tokens.len() && opens_list(global_i + 1));
+        if starts_at_statement_depth {
+            f.in_statement = false;
+        }
 
         if line_break.is_required() && !follows_source {
             f.push_hardline();
@@ -158,6 +168,8 @@ pub(crate) fn format_token_range(
         if let Some(width) = column_gap {
             f.push_text(" ".repeat(width));
         }
+
+        f.in_statement = continues_statement;
 
         if wants_allman_break(opts, t.text, between, previous.is_some()) {
             if let Some(FormatElement::StaticText(" ")) = f.out.last() {

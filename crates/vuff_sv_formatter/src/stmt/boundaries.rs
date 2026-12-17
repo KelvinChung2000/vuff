@@ -50,5 +50,13 @@ fn is_boundary_node(node: &RefNode<'_>) -> bool {
             | RefNode::CaseItemDefault(_)
             | RefNode::CasePatternItemNondefault(_)
             | RefNode::CaseInsideItemNondefault(_)
+            | RefNode::HierarchicalInstance(_)
+            | RefNode::GenerateItem(_)
+            | RefNode::ClassItem(_)
+            | RefNode::CoverageSpecOrOption(_)
+            | RefNode::BinsOrOptions(_)
+            | RefNode::CrossBodyItem(_)
+            | RefNode::ConstraintBlockItem(_)
+            | RefNode::ClockingItem(_)
     )
 }

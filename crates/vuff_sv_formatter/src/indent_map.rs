@@ -10,8 +10,10 @@
 use std::ops::Range;
 
 use vuff_sv_ast::{
-    DirectiveDetail, DirectiveKind, FunctionStatementOrNull, NodeEvent, Parsed, RefNode, Statement,
-    StatementItem, StatementOrNull, SyntaxTree, Token,
+    ClassConstructorDeclaration, ConstraintExpression, ConstraintSet, DirectiveDetail,
+    DirectiveKind, FunctionStatementOrNull, GenerateBlock, GenerateItem, IfGenerateConstruct,
+    ModuleItem, NodeEvent, Parsed, RefNode, Statement, StatementItem, StatementOrNull, SyntaxTree,
+    Token,
 };
 
 use crate::extent::TokenExtent;
@@ -127,12 +129,14 @@ pub(crate) fn cst_depth_map(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<u32>
     let mut depths = vec![0u32; tokens.len()];
     let mut depth: u32 = 0;
     let mut stack: Vec<Frame> = Vec::new();
+    let mut super_call = 0..0;
+    let mut else_if: Option<&GenerateItem> = None;
 
     for ev in tree.into_iter().event() {
         match ev {
             NodeEvent::Enter(RefNode::Locate(loc)) => {
                 if let Ok(idx) = tokens.binary_search_by_key(&loc.offset, |t| t.offset) {
-                    depths[idx] = depth;
+                    depths[idx] = depth + u32::from(super_call.contains(&loc.offset));
                 }
                 stack.push(Frame {
                     delta: 0,
@@ -140,6 +144,12 @@ pub(crate) fn cst_depth_map(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<u32>
                 });
             }
             NodeEvent::Enter(node) => {
+                if let RefNode::ClassConstructorDeclaration(constructor) = node {
+                    super_call = super_call_extent(constructor);
+                }
+                if let RefNode::IfGenerateConstruct(construct) = node {
+                    else_if = else_if_item(construct);
+                }
                 let parent = stack.iter().rev().find_map(|f| f.kind.as_ref().copied());
                 // True when the nearest enclosing fn-task-body or seq-block
                 // is the fn-task-body — i.e. we're at the outer body level
@@ -149,15 +159,23 @@ pub(crate) fn cst_depth_map(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<u32>
                     .iter()
                     .rev()
                     .find_map(|f| match f.kind {
-                        Some(ParentKind::SeqOrParBlock) => Some(false),
-                        Some(ParentKind::FunctionTaskBody) => Some(true),
+                        Some(ParentKind::SeqOrParBlock) => Some(None),
+                        Some(ParentKind::FunctionTaskBody(body)) => Some(Some(body)),
                         _ => None,
                     })
-                    .unwrap_or(false);
+                    .flatten();
                 let in_package = stack
                     .iter()
                     .any(|f| matches!(f.kind, Some(ParentKind::PackageDecl)));
-                let bump = decide_bump(&node, parent, outer_fn_task, in_package);
+                let continues_else = matches!(
+                    (&node, else_if),
+                    (RefNode::GenerateItem(item), Some(else_if)) if std::ptr::eq(*item, else_if)
+                );
+                let bump = if continues_else {
+                    0
+                } else {
+                    decide_bump(&node, parent, outer_fn_task, in_package)
+                };
                 depth += bump;
                 stack.push(Frame {
                     delta: bump,
@@ -174,18 +192,67 @@ pub(crate) fn cst_depth_map(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<u32>
     depths
 }
 
+fn else_if_item(construct: &IfGenerateConstruct) -> Option<&GenerateItem> {
+    let Some((_, GenerateBlock::GenerateItem(item))) = &construct.nodes.3 else {
+        return None;
+    };
+    let starts_with_if = item
+        .as_ref()
+        .into_iter()
+        .find(|node| {
+            matches!(
+                node,
+                RefNode::IfGenerateConstruct(_) | RefNode::Keyword(_) | RefNode::Locate(_)
+            )
+        })
+        .is_some_and(|node| matches!(node, RefNode::IfGenerateConstruct(_)));
+    starts_with_if.then_some(item)
+}
+
+fn super_call_extent(constructor: &ClassConstructorDeclaration) -> Range<usize> {
+    constructor
+        .nodes
+        .6
+        .as_ref()
+        .map_or(0..0, |(super_keyword, _, _, _, semicolon)| {
+            super_keyword.nodes.0.offset..semicolon.nodes.0.offset + ";".len()
+        })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubroutineBody {
+    SingleStatement,
+    Other,
+}
+
+impl SubroutineBody {
+    fn of<T>(statements: &[T]) -> ParentKind {
+        ParentKind::FunctionTaskBody(match statements {
+            [_] => Self::SingleStatement,
+            _ => Self::Other,
+        })
+    }
+
+    fn statement_bump(self, item: &StatementItem) -> u32 {
+        let is_whole_body_block =
+            self == Self::SingleStatement && matches!(item, StatementItem::SeqBlock(_));
+        u32::from(!is_whole_body_block)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParentKind {
-    AlwaysLike,           // AlwaysConstruct / InitialConstruct / FinalConstruct
-    ConditionalStatement, // if / else if / else
-    LoopStatement,        // for/while/forever/repeat/do-while/foreach
-    ProceduralTimingCtl,  // @(...)
-    SeqOrParBlock,        // begin...end / fork...join
-    CaseItem,             // case arm
-    FunctionTaskBody,     // function...endfunction / task...endtask body
-    PackageDecl,          // package...endpackage — distinguishes a real
+    AlwaysLike,                       // AlwaysConstruct / InitialConstruct / FinalConstruct
+    ConditionalStatement,             // if / else if / else
+    LoopStatement,                    // for/while/forever/repeat/do-while/foreach
+    ProceduralTimingCtl,              // @(...)
+    SeqOrParBlock,                    // begin...end / fork...join
+    CaseItem,                         // case arm
+    FunctionTaskBody(SubroutineBody), // function...endfunction / task...endtask body
+    PackageDecl,                      // package...endpackage — distinguishes a real
     // package body from a top-level Description::PackageItem
     // (a stray declaration at file scope).
+    AssertionDecl, // property...endproperty / sequence...endsequence
     // Other node kinds we don't care about, but they still shadow further
     // ancestors in the immediate-parent search so transitive structural
     // relationships don't accidentally double-bump indent.
@@ -207,10 +274,15 @@ fn kind_of(node: &RefNode<'_>) -> ParentKind {
         | RefNode::LoopStatementForeach(_) => ParentKind::LoopStatement,
         RefNode::ProceduralTimingControlStatement(_) => ParentKind::ProceduralTimingCtl,
         RefNode::SeqBlock(_) | RefNode::ParBlock(_) => ParentKind::SeqOrParBlock,
-        RefNode::FunctionDeclaration(_) | RefNode::TaskDeclaration(_) => {
-            ParentKind::FunctionTaskBody
-        }
+        RefNode::FunctionBodyDeclarationWithoutPort(body) => SubroutineBody::of(&body.nodes.5),
+        RefNode::FunctionBodyDeclarationWithPort(body) => SubroutineBody::of(&body.nodes.6),
+        RefNode::TaskBodyDeclarationWithoutPort(body) => SubroutineBody::of(&body.nodes.4),
+        RefNode::TaskBodyDeclarationWithPort(body) => SubroutineBody::of(&body.nodes.5),
+        RefNode::ClassConstructorDeclaration(body) => SubroutineBody::of(&body.nodes.7),
         RefNode::PackageDeclaration(_) => ParentKind::PackageDecl,
+        RefNode::PropertyDeclaration(_) | RefNode::SequenceDeclaration(_) => {
+            ParentKind::AssertionDecl
+        }
         RefNode::CaseItemNondefault(_)
         | RefNode::CaseItemDefault(_)
         | RefNode::CasePatternItemNondefault(_)
@@ -222,21 +294,36 @@ fn kind_of(node: &RefNode<'_>) -> ParentKind {
 fn decide_bump(
     node: &RefNode<'_>,
     parent: Option<ParentKind>,
-    outer_fn_task: bool,
+    outer_fn_task: Option<SubroutineBody>,
     in_package: bool,
 ) -> u32 {
     match node {
         // Module-body / case-arm / generate-body items. Each one sits
         // one level deeper than its surrounding container.
         RefNode::NonPortModuleItem(_)
-        | RefNode::ModuleItem(_)
+        | RefNode::ModuleItem(ModuleItem::PortDeclaration(_))
         | RefNode::CaseItemNondefault(_)
         | RefNode::CaseItemDefault(_)
         | RefNode::CasePatternItemNondefault(_)
         | RefNode::CaseInsideItemNondefault(_)
         | RefNode::CaseGenerateItemNondefault(_)
         | RefNode::CaseGenerateItemDefault(_)
-        | RefNode::GenerateItem(_) => 1,
+        | RefNode::GenerateItem(_)
+        | RefNode::NonPortInterfaceItem(_)
+        | RefNode::NonPortProgramItem(_)
+        | RefNode::CheckerOrGenerateItem(_)
+        | RefNode::ClassItem(_)
+        | RefNode::InterfaceClassItem(_)
+        | RefNode::CoverageSpecOrOption(_)
+        | RefNode::ClockingItem(_)
+        | RefNode::SpecifyItem(_) => 1,
+        RefNode::AssertionVariableDeclaration(_)
+        | RefNode::PropertySpec(_)
+        | RefNode::SequenceExpr(_)
+            if parent == Some(ParentKind::AssertionDecl) =>
+        {
+            1
+        }
         // Package body items only bump when we're actually inside a
         // `package … endpackage`. At top level, sv-parser also wraps
         // stray declarations as `Description::PackageItem`, but those
@@ -248,18 +335,21 @@ fn decide_bump(
         // so we accept either a direct SeqOrParBlock parent OR an outer
         // function/task body context.
         RefNode::BlockItemDeclaration(_) => {
-            u32::from(matches!(parent, Some(ParentKind::SeqOrParBlock)) || outer_fn_task)
+            u32::from(matches!(parent, Some(ParentKind::SeqOrParBlock)) || outer_fn_task.is_some())
         }
         // Tf-item declarations (function/task body declarations and port
         // declarations on non-ANSI subroutines) wrap BlockItemDeclaration —
         // only bump on the outer one to avoid double counting.
-        RefNode::TfItemDeclaration(_) if outer_fn_task => 1,
+        RefNode::TfItemDeclaration(_) if outer_fn_task.is_some() => 1,
         RefNode::Statement(s) => stmt_bump(parent, s),
         RefNode::StatementOrNull(s) => son_bump(parent, s, outer_fn_task),
         // Function-body statements wrap a Statement but appear under
         // FunctionStatementOrNull, not StatementOrNull. The inner Statement
         // sees parent=Other (transparent wrapper) and won't double-bump.
-        RefNode::FunctionStatementOrNull(s) if outer_fn_task => fson_bump(s),
+        RefNode::FunctionStatementOrNull(s) => fson_bump(s, outer_fn_task),
+        RefNode::ConstraintSet(ConstraintSet::ConstraintExpression(expression)) => {
+            u32::from(!matches!(**expression, ConstraintExpression::If(_)))
+        }
         _ => 0,
     }
 }
@@ -285,23 +375,24 @@ fn stmt_bump(parent: Option<ParentKind>, s: &Statement) -> u32 {
     }
 }
 
-fn fson_bump(s: &FunctionStatementOrNull) -> u32 {
-    let inner = match s {
-        FunctionStatementOrNull::Statement(fs) => &fs.nodes.0,
-        FunctionStatementOrNull::Attribute(_) => return 0,
-    };
-    let content_is_block_or_timing =
-        wraps_block(&inner.nodes.2) || wraps_timing_ctl(&inner.nodes.2);
-    u32::from(!content_is_block_or_timing)
+fn fson_bump(s: &FunctionStatementOrNull, outer_fn_task: Option<SubroutineBody>) -> u32 {
+    match (s, outer_fn_task) {
+        (FunctionStatementOrNull::Statement(s), Some(body)) => {
+            body.statement_bump(&s.nodes.0.nodes.2)
+        }
+        _ => 0,
+    }
 }
 
-fn son_bump(parent: Option<ParentKind>, s: &StatementOrNull, outer_fn_task: bool) -> u32 {
-    let inner = match s {
-        StatementOrNull::Statement(s) => s,
-        StatementOrNull::Attribute(_) => return 0,
+fn son_bump(
+    parent: Option<ParentKind>,
+    s: &StatementOrNull,
+    outer_fn_task: Option<SubroutineBody>,
+) -> u32 {
+    let StatementOrNull::Statement(inner) = s else {
+        return u32::from(parent != Some(ParentKind::Other) || outer_fn_task.is_some());
     };
-    let content_is_block_or_timing =
-        wraps_block(&inner.nodes.2) || wraps_timing_ctl(&inner.nodes.2);
+    let item = &inner.nodes.2;
     match parent {
         // Inside a SeqBlock / ParBlock, every body-StatementOrNull is a
         // proper child and therefore bumps — the surrounding begin/end
@@ -319,14 +410,12 @@ fn son_bump(parent: Option<ParentKind>, s: &StatementOrNull, outer_fn_task: bool
             ParentKind::AlwaysLike
             | ParentKind::ConditionalStatement
             | ParentKind::LoopStatement
-            | ParentKind::ProceduralTimingCtl,
-        ) => u32::from(!content_is_block_or_timing),
+            | ParentKind::ProceduralTimingCtl
+            | ParentKind::CaseItem,
+        ) => u32::from(!wraps_block(item) && !wraps_timing_ctl(item)),
         // Task bodies use plain StatementOrNull (not FunctionStatementOrNull)
-        // and reach this fn through a transparent wrapper. When we're at
-        // the outer body level of a function/task, treat it like
-        // fson_bump: bump unless the body itself is a block/timing.
-        _ if outer_fn_task => u32::from(!content_is_block_or_timing),
-        _ => 0,
+        // and reach this fn through a transparent wrapper.
+        _ => outer_fn_task.map_or(0, |body| body.statement_bump(item)),
     }
 }
 
