@@ -1,7 +1,10 @@
-//! `vuff.toml` loader with shared `[option]` settings and a `[format]` section.
+//! `vuff.toml` loader: the schema of every section and the search for the file.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fmt;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+use std::str::FromStr;
 
 use regex::Regex;
 use serde::Deserialize;
@@ -23,18 +26,23 @@ pub enum BeginStyle {
 
 pub const CONFIG_FILE_NAME: &str = "vuff.toml";
 
-/// Raw on-disk shape of `vuff.toml`. Unknown sections (`[textrules]`,
-/// `[syntaxrules]`) are captured into `_other` so they do not break
-/// deserialization.
+/// Rule name to on or off, as written in the file.
+pub type RuleSwitches = BTreeMap<String, bool>;
+
+/// Raw on-disk shape of `vuff.toml`.
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VuffConfigFile {
     #[serde(default)]
     pub option: OptionSection,
     #[serde(default)]
     pub format: FormatSection,
-    #[serde(flatten)]
-    #[allow(dead_code)]
-    _other: toml::Table,
+    #[serde(default)]
+    pub verilog: VerilogSection,
+    #[serde(default)]
+    pub textrules: RuleSwitches,
+    #[serde(default, alias = "rules")]
+    pub syntaxrules: RuleSwitches,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -46,8 +54,87 @@ pub struct OptionSection {
     /// with `/` separators and without a leading `./`.
     /// `vuff format` and `vuff lint` both skip a file that matches one.
     pub exclude: Option<Vec<String>>,
+    /// Whether the language server publishes lint findings.
+    pub linter: Option<bool>,
     #[serde(flatten)]
     other: toml::Table,
+}
+
+/// What the parser needs to know about the project around one file.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerilogSection {
+    /// Directories searched for `` `include `` files. A relative path starts
+    /// at the directory of the config file.
+    #[serde(default)]
+    pub include_paths: Vec<PathBuf>,
+    /// Macros defined for every file, as `NAME` or `NAME=text`.
+    #[serde(default)]
+    pub defines: Vec<MacroDefinition>,
+    /// Shared libraries with extra `svlint` rules. A relative path starts at
+    /// the directory of the config file.
+    #[serde(default)]
+    pub plugins: Vec<PathBuf>,
+}
+
+impl VerilogSection {
+    fn relative_to(self, directory: &Path) -> Self {
+        let resolve = |paths: Vec<PathBuf>| paths.iter().map(|path| directory.join(path)).collect();
+        Self {
+            include_paths: resolve(self.include_paths),
+            defines: self.defines,
+            plugins: resolve(self.plugins),
+        }
+    }
+}
+
+/// A macro given as `NAME` or `NAME=text`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct MacroDefinition {
+    pub name: String,
+    pub text: Option<String>,
+}
+
+impl FromStr for MacroDefinition {
+    type Err = ConfigError;
+
+    fn from_str(definition: &str) -> Result<Self, Self::Err> {
+        let (name, text) = match definition.split_once('=') {
+            Some((name, text)) => (name, Some(text.to_owned())),
+            None => (definition, None),
+        };
+        let is_identifier = !name.starts_with(|c: char| c.is_ascii_digit() || c == '$')
+            && !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'));
+        if !is_identifier {
+            return Err(ConfigError::InvalidMacro(definition.to_owned()));
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            text,
+        })
+    }
+}
+
+impl fmt::Display for MacroDefinition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)?;
+        match &self.text {
+            Some(text) => write!(f, "={text}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl TryFrom<String> for MacroDefinition {
+    type Error = ConfigError;
+
+    fn try_from(definition: String) -> Result<Self, Self::Error> {
+        definition.parse()
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -119,6 +206,8 @@ pub enum ConfigError {
     UnknownFormatOption(String),
     #[error("invalid `exclude` pattern")]
     InvalidExclude(#[from] regex::Error),
+    #[error("`{0}` does not define a macro. Write `NAME` or `NAME=text`")]
+    InvalidMacro(String),
 }
 
 /// The files that `[option].exclude` removes from a run.
@@ -153,8 +242,13 @@ impl PathFilter {
 pub struct ResolvedConfig {
     pub options: FormatOptions,
     pub exclude: PathFilter,
-    /// `[option]` keys that only the linter can recognise.
-    pub lint_options: Vec<String>,
+    pub verilog: VerilogSection,
+    /// `[textrules]` and `[syntaxrules]` together.
+    pub rules: RuleSwitches,
+    /// `[option]` entries that only the linter can recognise.
+    pub lint_options: toml::Table,
+    /// Whether the language server publishes lint findings.
+    pub linter: bool,
     pub source: ConfigSource,
 }
 
@@ -224,28 +318,30 @@ pub fn parse_config(src: &str) -> Result<VuffConfigFile, ConfigError> {
     Ok(cfg)
 }
 
-/// Load the formatter options from the file that [`resolve_source`] picks.
+/// Load the config from the file that [`resolve_source`] picks.
 pub fn load_config(
     explicit: Option<&Path>,
     env_override: Option<&OsStr>,
     search_start: &Path,
 ) -> Result<ResolvedConfig, ConfigError> {
     let source = resolve_source(explicit, env_override, search_start)?;
-    let (options, exclude, lint_options) = match &source {
-        ConfigSource::Defaults => (FormatOptions::default(), PathFilter::default(), Vec::new()),
-        ConfigSource::File(path) => {
-            let cfg = parse_config(&std::fs::read_to_string(path)?)?;
-            (
-                FormatOptions::resolve(&cfg.option, &cfg.format),
-                PathFilter::new(cfg.option.exclude.as_deref().unwrap_or_default())?,
-                cfg.option.other.keys().cloned().collect(),
-            )
-        }
+    let (file, directory) = match &source {
+        ConfigSource::Defaults => (VuffConfigFile::default(), PathBuf::new()),
+        ConfigSource::File(path) => (
+            parse_config(&std::fs::read_to_string(path)?)?,
+            path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        ),
     };
+    let options = FormatOptions::resolve(&file.option, &file.format);
+    let mut rules = file.textrules;
+    rules.extend(file.syntaxrules);
     Ok(ResolvedConfig {
         options,
-        exclude,
-        lint_options,
+        exclude: PathFilter::new(file.option.exclude.as_deref().unwrap_or_default())?,
+        verilog: file.verilog.relative_to(&directory),
+        rules,
+        lint_options: file.option.other,
+        linter: file.option.linter.unwrap_or(true),
         source,
     })
 }
@@ -255,7 +351,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tolerates_unknown_sections() {
+    fn sections_of_the_linter_are_accepted() {
         let src = r#"
             [option]
             exclude = ["a"]
@@ -281,6 +377,51 @@ mod tests {
             parse_config("[format]\nbegin_stile = \"allman\""),
             Err(ConfigError::UnknownFormatOption(key)) if key == "begin_stile"
         ));
+    }
+
+    #[test]
+    fn unknown_sections_are_rejected() {
+        for section in ["lint", "formatter", "verilog.include"] {
+            let src = format!("[{section}]\n");
+            assert!(parse_config(&src).is_err(), "{section}");
+        }
+    }
+
+    #[test]
+    fn macro_definitions_need_a_name() {
+        for (definition, expected) in [
+            ("SYNTHESIS", Some(("SYNTHESIS", None))),
+            ("WIDTH=8", Some(("WIDTH", Some("8")))),
+            ("EXPR=a==b", Some(("EXPR", Some("a==b")))),
+            ("EMPTY=", Some(("EMPTY", Some("")))),
+            ("=8", None),
+            ("8BIT", None),
+            ("A B", None),
+        ] {
+            let parsed = definition.parse::<MacroDefinition>().ok();
+            let parsed = parsed
+                .as_ref()
+                .map(|d| (d.name.as_str(), d.text.as_deref()));
+            assert_eq!(parsed, expected, "{definition}");
+        }
+    }
+
+    #[test]
+    fn verilog_paths_start_at_the_config_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(CONFIG_FILE_NAME);
+        let absolute = root.path().join("absolute");
+        let text = format!(
+            "[verilog]\ninclude_paths = ['include', '{}']\nplugins = ['lib/extra.so']\n",
+            absolute.display()
+        );
+        std::fs::write(&path, text).unwrap();
+        let verilog = load_config(Some(&path), None, root.path()).unwrap().verilog;
+        assert_eq!(
+            verilog.include_paths,
+            [root.path().join("include"), absolute]
+        );
+        assert_eq!(verilog.plugins, [root.path().join("lib/extra.so")]);
     }
 
     #[test]

@@ -83,6 +83,22 @@ impl fmt::Display for SyntaxError {
 }
 
 impl ParseError {
+    /// The `` `include `` file that no include directory has.
+    #[must_use]
+    pub fn missing_include(&self) -> Option<&Path> {
+        let Self::Parser(sv_parser::Error::Include { source }) = self else {
+            return None;
+        };
+        let mut source = source.as_ref();
+        while let sv_parser::Error::Include { source: inner } = source {
+            source = inner;
+        }
+        match source {
+            sv_parser::Error::File { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+
     fn new(
         error: sv_parser::Error,
         source: &str,
@@ -91,7 +107,7 @@ impl ParseError {
     ) -> Self {
         let position = match error {
             sv_parser::Error::Parse(Some((failed_path, offset))) if failed_path == path => {
-                Some(SourcePosition::of(source, offset))
+                Some(LineIndex::new(source).position(source, offset))
             }
             sv_parser::Error::Parse(None) => None,
             error => return Self::Parser(error),
@@ -103,20 +119,36 @@ impl ParseError {
     }
 }
 
-impl SourcePosition {
-    fn of(source: &str, offset: usize) -> Self {
-        let (line, column) = source
-            .char_indices()
-            .take_while(|&(position, _)| position < offset)
-            .fold((1, 1), |(line, column), (_, c)| match c {
-                '\n' => (line + 1, 1),
-                _ => (line, column + 1),
-            });
+/// Finds the line and column of many offsets in one text.
+#[derive(Debug)]
+pub struct LineIndex {
+    starts: Vec<usize>,
+}
+
+impl LineIndex {
+    #[must_use]
+    pub fn new(source: &str) -> Self {
+        let after_newlines = source.match_indices('\n').map(|(position, _)| position + 1);
         Self {
+            starts: std::iter::once(0).chain(after_newlines).collect(),
+        }
+    }
+
+    /// `offset` must lie in the `source` that the index was built from.
+    #[must_use]
+    pub fn position(&self, source: &str, offset: usize) -> SourcePosition {
+        let line = self.starts.partition_point(|&start| start <= offset);
+        SourcePosition {
             line,
-            column,
+            column: source[self.starts[line - 1]..offset].chars().count() + 1,
             offset,
         }
+    }
+
+    /// Byte offset at which the line that contains `offset` starts.
+    #[must_use]
+    pub fn line_start(&self, offset: usize) -> usize {
+        self.starts[self.starts.partition_point(|&start| start <= offset) - 1]
     }
 }
 

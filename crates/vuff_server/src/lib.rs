@@ -4,7 +4,6 @@
 //! public frontend and configuration is loaded from `vuff.toml`.
 
 mod backend;
-pub mod config;
 
 use backend::Backend;
 use simplelog::{Config as LogConfig, LevelFilter, WriteLogger};
