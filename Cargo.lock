@@ -1814,10 +1814,14 @@ name = "vuff_server"
 version = "0.1.0"
 dependencies = [
  "log",
+ "serde_json",
  "simplelog",
  "tokio",
  "tower-lsp",
+ "vuff_config",
  "vuff_linter",
+ "vuff_sv_ast",
+ "vuff_sv_formatter",
 ]
 
 [[package]]

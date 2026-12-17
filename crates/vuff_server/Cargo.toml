@@ -8,9 +8,13 @@ repository.workspace = true
 
 [dependencies]
 log.workspace = true
+serde_json = "1"
 simplelog.workspace = true
 tokio.workspace = true
 tower-lsp.workspace = true
+vuff_config.workspace = true
+vuff_sv_ast.workspace = true
+vuff_sv_formatter.workspace = true
 vuff_linter.workspace = true
 
 [lints]

@@ -1,14 +1,18 @@
-//! Vendored `svls` language-server adapter for `vuff`.
+//! The `vuff` language server: findings, formatting and fixes over stdio.
 //!
-//! The implementation is copied from `svls` and rewired so `vuff` remains the
-//! public frontend and configuration is loaded from `vuff.toml`.
+//! The stdio loop and the request skeleton come from `svls`.
 
 mod backend;
+mod text;
+mod workspace;
 
 use backend::Backend;
 use simplelog::{Config as LogConfig, LevelFilter, WriteLogger};
 use std::fs::File;
 use tower_lsp::{LspService, Server};
+
+/// The parser recurses once for each nesting level of the source.
+const WORKER_STACK_BYTES: usize = 64 << 20;
 
 pub async fn serve_stdio(debug: bool) -> std::io::Result<()> {
     if debug {
@@ -32,6 +36,7 @@ pub async fn serve_stdio(debug: bool) -> std::io::Result<()> {
 pub fn run_stdio(debug: bool) -> std::io::Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .thread_stack_size(WORKER_STACK_BYTES)
         .build()?
         .block_on(serve_stdio(debug))
 }

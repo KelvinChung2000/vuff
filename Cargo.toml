@@ -37,7 +37,7 @@ svlint = "0.9.5"
 log = "0.4"
 simplelog = "0.12"
 tower-lsp = "0.20"
-tokio = { version = "1.6", features = ["io-std", "rt"] }
+tokio = { version = "1.6", features = ["io-std", "rt", "sync"] }
 
 [patch.crates-io]
 # Point sv-parser at our fork on the `master` branch. The fork carries
