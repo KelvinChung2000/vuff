@@ -1,41 +1,34 @@
 //! SystemVerilog formatter. Tokens are written as they are; only the
-//! whitespace between them changes. Masks derived from the CST decide
-//! spacing, indentation and line breaks, and [`verbatim`] applies them
-//! in one pass. [`preservation`] rejects output that changes more.
+//! whitespace between them changes. A single CST pass computes per-token
+//! flags, depth, roles, and spans; [`emit`] writes them in one pass and
+//! [`preservation`] rejects output that changes anything besides whitespace.
 
 mod align;
+mod analyze;
 mod attribute;
-mod context;
+mod columns;
+mod directive_lines;
+mod emit;
 mod expr;
-mod extent;
-mod format_ext;
+mod flags;
 mod gap;
 mod indent_map;
 mod list;
-mod module;
+mod module_spans;
+mod parent;
 mod preservation;
 mod punctuation;
-mod source_text;
 mod stmt;
-mod tokens;
 mod trivia;
-mod unformatted;
-mod verbatim;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use vuff_config::FormatOptions;
-use vuff_formatter::print;
-use vuff_sv_ast::{assert_roundtrip, parse, tokens};
+use vuff_sv_ast::{assert_roundtrip_tokens, parse, tokens};
 
-use crate::context::{print_options_from, FormatCtx, FormatCtxMasks, Formatter};
-use crate::expr::build_macro_calls;
-use crate::extent::token_extents;
-use crate::format_ext::Format;
-use crate::preservation::assert_preserved;
 pub use crate::preservation::PreservationError;
-use crate::source_text::SourceTextRoot;
-use crate::unformatted::restore_regions;
+use crate::preservation::{assert_preserved, restore_regions};
 
 pub const BYTE_ORDER_MARK: char = '\u{feff}';
 
@@ -51,9 +44,6 @@ pub enum FormatError {
 
 /// Format a SystemVerilog source string. Fails rather than returning
 /// output that differs from `src` in anything but whitespace.
-///
-/// The line ending of the first line is used for the whole output. A
-/// leading byte-order mark is kept.
 pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
     if let Some(text) = src.strip_prefix(BYTE_ORDER_MARK) {
         return Ok(format!("{BYTE_ORDER_MARK}{}", format_source(text, opts)?));
@@ -61,7 +51,12 @@ pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatEr
     let uses_crlf = src
         .split_once('\n')
         .is_some_and(|(first_line, _)| first_line.ends_with('\r'));
-    let formatted = format_lf_source(&src.replace("\r\n", "\n"), opts)?;
+    let lf: Cow<'_, str> = if src.contains("\r\n") {
+        Cow::Owned(src.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(src)
+    };
+    let formatted = format_lf_source(&lf, opts)?;
     Ok(if uses_crlf {
         formatted.replace('\n', "\r\n")
     } else {
@@ -71,22 +66,21 @@ pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatEr
 
 fn format_lf_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
     let parsed = parse(src, &PathBuf::from("<input>"))?;
-    assert_roundtrip(&parsed.text, &parsed.tree)?;
-
     let toks = tokens(&parsed.tree);
-    let macro_calls = build_macro_calls(&parsed, &toks);
-    let extents = token_extents(&parsed, &toks, &macro_calls);
-    let trivia_map = trivia::build(&parsed, &extents);
-    let masks = FormatCtxMasks::build(&parsed, &toks, &extents, &trivia_map, macro_calls);
-    let ctx = FormatCtx::new(opts, &parsed, &toks, &extents, &trivia_map, &masks);
-    let mut f = Formatter::new(opts, toks.len() * 2 + 4);
-    SourceTextRoot.fmt(&ctx, &mut f);
-    f.align_columns();
+    assert_roundtrip_tokens(&parsed.text, &toks)?;
 
-    let print_options = print_options_from(opts);
-    let source_only = print(&f.without_insertions(), &print_options);
-    assert_preserved(src, &restore_regions(src, source_only))?;
-    Ok(restore_regions(src, print(&f.out, &print_options)))
+    let prep = trivia::build(&parsed, &toks);
+    let analysis = analyze::analyze(&parsed, &toks, &prep);
+    let (source_only, full) = emit::format_file(opts, &parsed, &toks, &prep, &analysis);
+
+    if let Some(source_only) = source_only {
+        assert_preserved(src, &restore_regions(src, source_only))?;
+        Ok(restore_regions(src, full))
+    } else {
+        let restored = restore_regions(src, full);
+        assert_preserved(src, &restored)?;
+        Ok(restored)
+    }
 }
 
 #[cfg(test)]

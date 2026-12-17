@@ -1769,7 +1769,6 @@ dependencies = [
  "ignore",
  "percent-encoding",
  "rayon",
- "serde",
  "serde_json",
  "similar",
  "tempfile",
@@ -1790,10 +1789,6 @@ dependencies = [
  "thiserror 1.0.69",
  "toml 0.8.23",
 ]
-
-[[package]]
-name = "vuff_formatter"
-version = "0.1.0"
 
 [[package]]
 name = "vuff_linter"
@@ -1840,7 +1835,6 @@ dependencies = [
  "thiserror 1.0.69",
  "toml 0.8.23",
  "vuff_config",
- "vuff_formatter",
  "vuff_sv_ast",
 ]
 

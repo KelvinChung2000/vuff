@@ -1,4 +1,6 @@
-//! Post-format assertion that the formatter changed whitespace only.
+//! Post-format whitespace-only assertion and `// vuff: off` region restoration.
+
+use std::ops::Range;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
@@ -12,45 +14,48 @@ pub struct PreservationError {
     pub produced: String,
 }
 
-const EXCERPT_CHARS: usize = 32;
-
-const OPERATORS: [&str; 50] = [
-    "<<<=", ">>>=", "<<<", ">>>", "===", "!==", "==?", "!=?", "<<=", ">>=", "|->", "|=>", "<->",
-    "->>", "&&&", "#-#", "#=#", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "==",
-    "!=", "<=", ">=", "&&", "||", "**", "++", "--", "->", "=>", "*>", "::", "+:", "-:", ":=", ":/",
-    "##", "~&", "~|", "~^", "^~", "'{",
-];
-
-/// Both texts must hold the same lexemes. Comments may move as a block,
-/// so only the text of each of their lines is compared.
+/// Both texts must hold the same lexemes; comments compare line-trimmed.
 pub(crate) fn assert_preserved(original: &str, formatted: &str) -> Result<(), PreservationError> {
     let mut source = Lexemes::new(original);
     let mut output = Lexemes::new(formatted);
     loop {
         let (expected, produced) = (source.next(), output.next());
-        let is_same = match (&expected, &produced) {
-            (Some((_, expected)), Some((_, produced))) => is_same_lexeme(expected, produced),
+        let same = match (&expected, &produced) {
+            (Some((_, a)), Some((_, b))) => {
+                a == b
+                    || (is_comment(a)
+                        && is_comment(b)
+                        && a.lines().map(str::trim).eq(b.lines().map(str::trim)))
+            }
             (None, None) => return Ok(()),
             _ => false,
         };
-        if !is_same {
-            let source_at = expected.map_or(original.len(), |(offset, _)| offset);
-            let output_at = produced.map_or(formatted.len(), |(offset, _)| offset);
-            return Err(mismatch(original, source_at, &formatted[output_at..]));
+        if !same {
+            let source_at = expected.map_or(original.len(), |(o, _)| o);
+            let output_at = produced.map_or(formatted.len(), |(o, _)| o);
+            let (before, after) = original.split_at(source_at);
+            let line_start = before.rfind('\n').map_or(0, |n| n + 1);
+            return Err(PreservationError {
+                line: before.bytes().filter(|&b| b == b'\n').count() + 1,
+                column: before[line_start..].chars().count() + 1,
+                expected: excerpt(after),
+                produced: excerpt(&formatted[output_at..]),
+            });
         }
     }
 }
 
-fn is_same_lexeme(a: &str, b: &str) -> bool {
-    if is_comment(a) && is_comment(b) {
-        a.lines().map(str::trim).eq(b.lines().map(str::trim))
-    } else {
-        a == b
-    }
+fn is_comment(s: &str) -> bool {
+    s.starts_with("//") || s.starts_with("/*")
 }
 
-fn is_comment(lexeme: &str) -> bool {
-    lexeme.starts_with("//") || lexeme.starts_with("/*")
+fn excerpt(text: &str) -> String {
+    text.lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(32)
+        .collect()
 }
 
 pub(crate) struct Lexemes<'a> {
@@ -73,80 +78,196 @@ impl<'a> Iterator for Lexemes<'a> {
     type Item = (usize, &'a str);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let rest = &self.text[self.offset..];
-        let start = self.offset + rest.find(|c: char| !c.is_whitespace())?;
-        let rest = &self.text[start..];
-        let mut length = lexeme_length(rest);
-        // The `(` of a macro with arguments must touch the macro name.
-        if self.names_macro && rest[length..].starts_with('(') {
-            length += 1;
+        let bytes = self.text.as_bytes();
+        let mut start = self.offset;
+        while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+            start += 1;
         }
-        self.names_macro = &rest[..length] == "`define";
-        self.offset = start + length;
-        Some((start, &rest[..length]))
+        if start < bytes.len() && !bytes[start].is_ascii() {
+            let rest = &self.text[start..];
+            start += rest.find(|c: char| !c.is_whitespace())?;
+        }
+        if start >= bytes.len() {
+            return None;
+        }
+        let rest = &self.text[start..];
+        let mut len = lexeme_length(rest);
+        if self.names_macro && rest.as_bytes().get(len) == Some(&b'(') {
+            len += 1;
+        }
+        let lexeme = &rest[..len];
+        self.names_macro = lexeme == "`define";
+        self.offset = start + len;
+        Some((start, lexeme))
     }
+}
+
+fn is_ascii_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+fn word_len(text: &str, skip: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = skip;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 128 {
+            if !is_ascii_word(b) {
+                return i;
+            }
+            i += 1;
+        } else {
+            return text[i..]
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .map_or(text.len(), |end| i + end);
+        }
+    }
+    bytes.len()
 }
 
 fn lexeme_length(text: &str) -> usize {
-    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-    let first = text.chars().next().map_or(0, char::len_utf8);
-    let run = |skip: usize, accepts: &dyn Fn(char) -> bool| {
-        text[skip..]
-            .find(|c| !accepts(c))
-            .map_or(text.len(), |end| skip + end)
-    };
-    match text.as_bytes()[0] {
+    let bytes = text.as_bytes();
+    let b0 = bytes[0];
+    match b0 {
         b'"' => string_length(text),
-        b'`' => run(first, &is_word),
-        b'\\' => run(first, &|c| !c.is_whitespace()),
-        _ if text.starts_with(is_word) => run(0, &is_word),
-        _ if text.starts_with("//") => text.find('\n').unwrap_or(text.len()),
-        _ if text.starts_with("/*") => text.find("*/").map_or(text.len(), |end| end + 2),
-        _ => OPERATORS
+        b'`' => word_len(text, 1),
+        b'\\' => text[1..]
+            .find(char::is_whitespace)
+            .map_or(text.len(), |end| 1 + end),
+        b if b < 128 && is_ascii_word(b) => word_len(text, 0),
+        b'/' if bytes.get(1) == Some(&b'/') => bytes
             .iter()
-            .find(|operator| text.starts_with(**operator) && !splits_comment(text, operator))
-            .map_or(first, |operator| operator.len()),
+            .position(|&b| b == b'\n')
+            .unwrap_or(bytes.len()),
+        b'/' if bytes.get(1) == Some(&b'*') => text.find("*/").map_or(text.len(), |end| end + 2),
+        b if b >= 128 => {
+            let c = text.chars().next().unwrap();
+            if c.is_alphanumeric() {
+                word_len(text, c.len_utf8())
+            } else {
+                c.len_utf8()
+            }
+        }
+        _ => operator_len(bytes),
     }
 }
 
-/// The `/` of `x:/* why */` opens a comment.
-fn splits_comment(text: &str, operator: &str) -> bool {
-    let slash = operator.len() - 1;
-    operator.ends_with('/') && is_comment(&text[slash..])
+/// Fast first-byte dispatch for the 50 multi-char SystemVerilog operators.
+fn operator_len(b: &[u8]) -> usize {
+    let b1 = b.get(1).copied().unwrap_or(0);
+    let b2 = b.get(2).copied().unwrap_or(0);
+    let b3 = b.get(3).copied().unwrap_or(0);
+    match (b[0], b1, b2, b3) {
+        (b'<', b'<', b'<', b'=') | (b'>', b'>', b'>', b'=') => 4,
+        (b'<', b'<', b'<' | b'=', _)
+        | (b'>', b'>', b'>' | b'=', _)
+        | (b'=' | b'!', b'=', b'=' | b'?', _)
+        | (b'|', b'-' | b'=', b'>', _)
+        | (b'<', b'-', b'>', _)
+        | (b'-', b'>', b'>', _)
+        | (b'&', b'&', b'&', _)
+        | (b'#', b'-' | b'=', b'#', _) => 3,
+        (b':', b'/', _, _) if !matches!(b2, b'/' | b'*') => 2,
+        (
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'=' | b'!' | b'<' | b'>',
+            b'=',
+            _,
+            _,
+        )
+        | (b'<', b'<', _, _)
+        | (b'>' | b'=', b'>', _, _)
+        | (b'&', b'&', _, _)
+        | (b'|', b'|', _, _)
+        | (b'*', b'*' | b'>', _, _)
+        | (b'+', b'+' | b':', _, _)
+        | (b'-', b'-' | b'>' | b':', _, _)
+        | (b':', b':' | b'=', _, _)
+        | (b'#', b'#', _, _)
+        | (b'~', b'&' | b'|' | b'^', _, _)
+        | (b'^', b'~', _, _)
+        | (b'\'', b'{', _, _) => 2,
+        _ => 1,
+    }
 }
 
 fn string_length(text: &str) -> usize {
-    let mut is_escaped = false;
-    for (offset, c) in text.char_indices().skip(1) {
-        match c {
-            _ if is_escaped => is_escaped = false,
-            '\\' => is_escaped = true,
-            '"' => return offset + 1,
-            '\n' => return offset,
+    let bytes = text.as_bytes();
+    let mut escaped = false;
+    let mut i = 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => return i + 1,
+            b'\n' => return i,
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+// -------- `// vuff: off` / `// verilog_format: off` regions --------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    Off,
+    On,
+}
+
+fn switch(lexeme: &str) -> Option<Switch> {
+    let comment = lexeme.strip_prefix("//")?.trim_start();
+    let setting = comment
+        .strip_prefix("vuff:")
+        .or_else(|| comment.strip_prefix("verilog_format:"))?;
+    match setting.split_whitespace().next()? {
+        "off" => Some(Switch::Off),
+        "on" => Some(Switch::On),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_switch(comment: &str) -> bool {
+    switch(comment).is_some()
+}
+
+fn regions(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut open = None;
+    for (offset, lexeme) in Lexemes::new(text) {
+        match (switch(lexeme), open) {
+            (Some(Switch::Off), None) => open = Some(offset),
+            (Some(Switch::On), Some(start)) => {
+                out.push(start..offset + lexeme.len());
+                open = None;
+            }
             _ => {}
         }
     }
-    text.len()
+    out.extend(open.map(|start| start..text.len()));
+    out
 }
 
-fn mismatch(original: &str, offset: usize, produced: &str) -> PreservationError {
-    let (before, after) = original.split_at(offset);
-    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
-    PreservationError {
-        line: before.matches('\n').count() + 1,
-        column: before[line_start..].chars().count() + 1,
-        expected: excerpt(after),
-        produced: excerpt(produced),
+pub(crate) fn restore_regions(original: &str, formatted: String) -> String {
+    if !original.contains("vuff:") && !original.contains("verilog_format:") {
+        return formatted;
     }
-}
-
-fn excerpt(text: &str) -> String {
-    text.lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(EXCERPT_CHARS)
-        .collect()
+    let sources = regions(original);
+    if sources.is_empty() {
+        return formatted;
+    }
+    let mut restored = String::with_capacity(formatted.len());
+    let mut end = 0;
+    for (output, source) in regions(&formatted).into_iter().zip(sources) {
+        restored.push_str(&formatted[end..output.start]);
+        restored.push_str(&original[source]);
+        end = output.end;
+    }
+    restored.push_str(&formatted[end..]);
+    if !restored.ends_with('\n') {
+        restored.push('\n');
+    }
+    restored
 }
 
 #[cfg(test)]

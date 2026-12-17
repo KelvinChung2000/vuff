@@ -1,13 +1,15 @@
-//! Horizontal space between two tokens that share a line. The emitter
-//! and the port column measurement both read it from here.
+//! Horizontal spacing between adjacent tokens on a line.
 
-use std::ops::RangeInclusive;
+use vuff_sv_ast::Token;
 
-use crate::context::FormatCtx;
-use crate::punctuation::Role;
-use crate::tokens::spacing::{
-    force_space_between, is_escaped_identifier, no_space_between, SpacingToken,
+use crate::analyze::Analysis;
+use crate::flags::{
+    F_APOSTROPHE_BRACE, F_CALL_PAREN, F_CONCAT_BEFORE_OPEN, F_CONCAT_CLOSE, F_CONCAT_OPEN,
+    F_CONTROL_PAREN, F_DIR_CONTAINS, F_INSTANCE_PAREN, F_IN_STREAMING, F_PARAM_LIST_PAREN,
+    F_PARAM_POUND, F_PORT_PAREN, F_PREFIX_OP, F_SELECT_BRACKET,
 };
+use crate::punctuation::{punctuation_gap, Role};
+use crate::trivia::PrepData;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gap {
@@ -23,101 +25,88 @@ impl Gap {
             Self::None
         }
     }
-
-    const fn width(self) -> usize {
-        match self {
-            Self::None => 0,
-            Self::Space => 1,
-        }
-    }
 }
 
-impl<'a> FormatCtx<'a> {
-    pub(crate) fn text(&self, i: usize) -> &'a str {
-        self.masks
-            .macro_calls
-            .run_at_start
-            .get(&i)
-            .map_or(self.tokens[i].text, |run| run.call_text.as_str())
+pub(crate) fn is_opener(t: &str) -> bool {
+    matches!(t, "(" | "[" | "{" | "'{" | "(*")
+}
+
+pub(crate) fn is_closer(t: &str) -> bool {
+    matches!(t, ")" | "]" | "}" | "*)")
+}
+
+pub(crate) fn token_text<'a>(tokens: &[Token<'a>], prep: &PrepData<'a>, i: usize) -> &'a str {
+    prep.macro_calls
+        .run_at_start
+        .get(&i)
+        .map_or(tokens[i].text, |run| run.call_text)
+}
+
+const BINARY_OPS: &[&str] = &[
+    "+", "-", "*", "/", "%", "==", "!=", "===", "!==", "<=", ">=", "<", ">", "&&", "||", "<<",
+    ">>", "<<<", ">>>", "**",
+];
+pub(crate) fn gap_between(
+    tokens: &[Token<'_>],
+    prep: &PrepData<'_>,
+    a: &Analysis,
+    previous: usize,
+    current: usize,
+) -> Gap {
+    let (pf, cf) = (a.flags[previous], a.flags[current]);
+    let prev_macro = prep.macro_calls.run_at_start.contains_key(&previous);
+    let curr_macro = prep.macro_calls.run_at_start.contains_key(&current);
+    let (before, after) = (
+        token_text(tokens, prep, previous),
+        token_text(tokens, prep, current),
+    );
+    let touches = prep.extents[previous].pp.end == prep.extents[current].pp.start;
+
+    if (pf & cf & F_DIR_CONTAINS) != 0 {
+        return Gap::spaced(!touches);
     }
-
-    pub(crate) fn emitted_tokens(
-        &self,
-        first: usize,
-        last: usize,
-    ) -> impl Iterator<Item = usize> + '_ {
-        let range: RangeInclusive<usize> = first..=last;
-        range.filter(|i| !self.masks.macro_calls.skip_tok.contains(i))
+    if before.starts_with('\\') {
+        return Gap::Space;
     }
-
-    pub(crate) fn inline_width(&self, first: usize, last: usize) -> usize {
-        let mut width = 0;
-        let mut previous = None;
-        for i in self.emitted_tokens(first, last) {
-            width += previous.map_or(0, |p| self.gap_between(p, i).width());
-            width += self.text(i).chars().count();
-            previous = Some(i);
-        }
-        width
+    let beside_stream = (cf & F_IN_STREAMING) != 0
+        && (matches!(tokens[current].text, "<<" | ">>") || matches!(before, "<<" | ">>"));
+    let is_tight = beside_stream
+        || a.roles[current] == Role::ScopePound
+        || (cf
+            & (F_CALL_PAREN
+                | F_SELECT_BRACKET
+                | F_PARAM_LIST_PAREN
+                | F_CONCAT_CLOSE
+                | F_CONCAT_BEFORE_OPEN))
+            != 0
+        || (!prev_macro && (pf & (F_CONCAT_OPEN | F_APOSTROPHE_BRACE | F_PARAM_POUND)) != 0);
+    if is_tight {
+        return Gap::None;
     }
-
-    pub(crate) fn gap_between(&self, previous: usize, current: usize) -> Gap {
-        let masks = self.masks;
-        let previous_is_macro = masks.macro_calls.run_at_start.contains_key(&previous);
-        let follows = |mask: &[bool]| !previous_is_macro && mask[previous];
-        let (before, after) = (self.spacing_token(previous), self.spacing_token(current));
-
-        let is_stream_direction = |text: &str| matches!(text, "<<" | ">>");
-        let beside_stream_direction = masks.in_streaming[current]
-            && (is_stream_direction(self.tokens[current].text) || is_stream_direction(before.text));
-        let is_tight = beside_stream_direction
-            || masks.punctuation.roles[current] == Role::ScopePound
-            || masks.call_paren[current]
-            || masks.select_bracket[current]
-            || masks.parameter_list_paren[current]
-            || masks.concat_close[current]
-            || masks.concat_before_open[current]
-            || follows(&masks.concat_open)
-            || follows(&masks.apostrophe_brace)
-            || follows(&masks.param_pound);
-        let is_spaced = masks.param_pound[current]
-            || masks.port_paren[current]
-            || masks.instance_paren[current]
-            || masks.control_paren[current]
-            || masks.punctuation.roles[current] == Role::ConditionalOperator
-            || (!previous_is_macro
-                && masks.punctuation.roles[previous] == Role::ConditionalOperator);
-
-        let in_directive =
-            masks.directive_lines.contains[previous] && masks.directive_lines.contains[current];
-        if in_directive {
-            Gap::spaced(!self.touches(previous, current))
-        } else if is_escaped_identifier(before.text) {
-            Gap::Space
-        } else if is_tight {
-            Gap::None
-        } else if is_spaced {
-            Gap::Space
-        } else if let Some(gap) = self.punctuation_gap(previous, current) {
-            gap
-        } else if force_space_between(before, after) {
-            Gap::Space
-        } else if no_space_between(before, after) || self.touches(previous, current) {
-            Gap::None
-        } else {
-            Gap::Space
-        }
+    let is_spaced = (cf & (F_PARAM_POUND | F_PORT_PAREN | F_INSTANCE_PAREN | F_CONTROL_PAREN)) != 0
+        || a.roles[current] == Role::ConditionalOperator
+        || (!prev_macro && a.roles[previous] == Role::ConditionalOperator);
+    if is_spaced {
+        return Gap::Space;
     }
-
-    fn spacing_token(&self, i: usize) -> SpacingToken<'a> {
-        SpacingToken {
-            text: self.text(i),
-            is_prefix_operator: self.masks.prefix_operator[i]
-                || self.masks.punctuation.roles[i] == Role::RepetitionOperator,
-        }
+    if let Some(gap) = punctuation_gap(
+        tokens, a, previous, current, before, after, prev_macro, curr_macro,
+    ) {
+        return gap;
     }
-
-    fn touches(&self, previous: usize, current: usize) -> bool {
-        self.extents[previous].preprocessed.end == self.extents[current].preprocessed.begin
-    }
+    let prev_prefix = (pf & F_PREFIX_OP) != 0 || a.roles[previous] == Role::RepetitionOperator;
+    let curr_prefix = (cf & F_PREFIX_OP) != 0 || a.roles[current] == Role::RepetitionOperator;
+    let force = matches!(before, "(*" | "*)")
+        || after == "*)"
+        || (!matches!(after, ";" | "," | ")" | "]" | "}")
+            && before != "::"
+            && (before == ","
+                || (before == ")" && after == "(")
+                || before == "="
+                || after == "="
+                || (!prev_prefix && BINARY_OPS.contains(&before))
+                || (!curr_prefix && BINARY_OPS.contains(&after))));
+    let forbid = matches!(before, "(" | "[" | "." | "::" | "@")
+        || matches!(after, ";" | "," | ")" | "]" | "." | "::" | "++" | "--");
+    Gap::spaced(force || (!forbid && !touches))
 }

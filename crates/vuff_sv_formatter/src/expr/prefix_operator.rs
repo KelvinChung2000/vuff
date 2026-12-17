@@ -1,36 +1,42 @@
-//! Annex A.8.6 `unary_operator`, plus the `*` of an implicit event
-//! list (`@(*)`, A.6.5), the exponent sign of a real number (`1e-9`,
-//! A.8.7) and the polarity of a specify path (`-=>`, A.7.4). These share
-//! their spelling with binary operators but must not attract the binary
-//! operators' spaces.
+//! Operators that stay tight to their operand: unary, polarity, `@(*)` and
+//! the sign of an exponent.
 
-use vuff_sv_ast::{NodeEvent, RefNode, SyntaxTree, Token};
+use std::ops::Range;
 
-pub(crate) fn prefix_operator_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    let mut mask = vec![false; tokens.len()];
-    let mut depth: u32 = 0;
+use vuff_sv_ast::RefNode;
 
-    for event in tree.into_iter().event() {
-        match event {
-            NodeEvent::Enter(ref node) if is_prefix_operator(node) => depth += 1,
-            NodeEvent::Leave(ref node) if is_prefix_operator(node) => depth -= 1,
-            NodeEvent::Enter(RefNode::Locate(loc)) if depth > 0 => {
-                if let Ok(idx) = tokens.binary_search_by_key(&loc.offset, |t| t.offset) {
-                    mask[idx] = !matches!(tokens[idx].text, "@" | "(" | ")");
-                }
-            }
-            _ => {}
-        }
-    }
-    mask
+use crate::analyze::{Leave, Rule, Walk};
+use crate::flags::F_PREFIX_OP;
+
+#[derive(Default)]
+pub(crate) struct PrefixOperators {
+    depth: u32,
 }
 
-fn is_prefix_operator(node: &RefNode<'_>) -> bool {
+impl Rule for PrefixOperators {
+    fn enter(&mut self, _: &mut Walk<'_>, node: &RefNode<'_>) -> Leave {
+        let is_tracked = is_prefix(node);
+        self.depth += u32::from(is_tracked);
+        Leave::when(is_tracked)
+    }
+
+    fn token(&mut self, w: &mut Walk<'_>, index: usize) {
+        if self.depth > 0 && !matches!(w.tokens[index].text, "@" | "(" | ")") {
+            w.flags[index] |= F_PREFIX_OP;
+        }
+    }
+
+    fn leave(&mut self, _: &mut Walk<'_>, _: &RefNode<'_>, _: Range<usize>) {
+        self.depth -= 1;
+    }
+}
+
+fn is_prefix(node: &RefNode<'_>) -> bool {
     matches!(
         node,
         RefNode::UnaryOperator(_)
+            | RefNode::PolarityOperator(_)
             | RefNode::EventControlParenAsterisk(_)
             | RefNode::RealNumberFloating(_)
-            | RefNode::PolarityOperator(_)
     )
 }

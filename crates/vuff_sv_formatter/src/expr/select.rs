@@ -1,47 +1,33 @@
-//! Walk the CST and flag the `[` / `]` tokens that bracket a bit-select
-//! or part-select on a primary expression (e.g. `mem[10]`, `bus[7:0]`).
-//! Verbatim uses the mask to force the select brackets tight to the
-//! identifier on the left — `mem[...]` not `mem [...]`.
-//!
-//! Packed / unpacked dimensions on a *declaration* (`logic [7:0] a
-//! [0:255]`) use different CST nodes (`PackedDimension` /
-//! `UnpackedDimension`) and are deliberately NOT flagged — their `[`
-//! should keep a space before it.
+//! The `[` of a bit-select or part-select.
 
-use vuff_sv_ast::{NodeEvent, RefNode, SyntaxTree, Token};
+use std::ops::Range;
 
-use crate::context::build_token_index;
+use vuff_sv_ast::RefNode;
 
-/// Mask over `tokens` — true on every `[` of a bit-select or part-select.
-pub(crate) fn select_open_bracket_mask(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<bool> {
-    let mut mask = vec![false; tokens.len()];
-    let mut select_depth: u32 = 0;
-    let tok_idx = build_token_index(tokens);
+use crate::analyze::{Leave, Rule, Walk};
+use crate::flags::F_SELECT_BRACKET;
 
-    for ev in tree.into_iter().event() {
-        match ev {
-            NodeEvent::Enter(ref node) => {
-                if let RefNode::Locate(loc) = node {
-                    if select_depth > 0 {
-                        if let Some(&idx) = tok_idx.get(&loc.offset) {
-                            if tokens[idx].text == "[" {
-                                mask[idx] = true;
-                            }
-                        }
-                    }
-                }
-                if is_select(node) {
-                    select_depth += 1;
-                }
-            }
-            NodeEvent::Leave(ref node) => {
-                if is_select(node) {
-                    select_depth = select_depth.saturating_sub(1);
-                }
-            }
+#[derive(Default)]
+pub(crate) struct SelectBrackets {
+    depth: u32,
+}
+
+impl Rule for SelectBrackets {
+    fn enter(&mut self, _: &mut Walk<'_>, node: &RefNode<'_>) -> Leave {
+        let is_tracked = is_select(node);
+        self.depth += u32::from(is_tracked);
+        Leave::when(is_tracked)
+    }
+
+    fn token(&mut self, w: &mut Walk<'_>, index: usize) {
+        if self.depth > 0 && w.tokens[index].text == "[" {
+            w.flags[index] |= F_SELECT_BRACKET;
         }
     }
-    mask
+
+    fn leave(&mut self, _: &mut Walk<'_>, _: &RefNode<'_>, _: Range<usize>) {
+        self.depth -= 1;
+    }
 }
 
 fn is_select(node: &RefNode<'_>) -> bool {

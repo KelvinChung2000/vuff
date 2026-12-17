@@ -7,7 +7,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-vuff_formatter.workspace = true
 vuff_sv_ast.workspace = true
 vuff_config.workspace = true
 thiserror.workspace = true

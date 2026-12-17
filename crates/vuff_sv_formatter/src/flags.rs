@@ -1,0 +1,32 @@
+//! Per-token bit flags that the rules set and the spacing and emit stages read.
+
+pub(crate) const F_PORT_PAREN: u32 = 1 << 0;
+pub(crate) const F_ANSI_PORT_PAREN: u32 = 1 << 1;
+pub(crate) const F_PARAM_LIST_PAREN: u32 = 1 << 2;
+pub(crate) const F_INSTANCE_PAREN: u32 = 1 << 3;
+pub(crate) const F_PARAM_POUND: u32 = 1 << 4;
+pub(crate) const F_INSTANCE_PARAM_POUND: u32 = 1 << 5;
+pub(crate) const F_CONCAT_OPEN: u32 = 1 << 6;
+pub(crate) const F_CONCAT_CLOSE: u32 = 1 << 7;
+pub(crate) const F_CONCAT_BEFORE_OPEN: u32 = 1 << 8;
+pub(crate) const F_APOSTROPHE_BRACE: u32 = 1 << 9;
+pub(crate) const F_CONTROL_PAREN: u32 = 1 << 10;
+pub(crate) const F_SELECT_BRACKET: u32 = 1 << 11;
+pub(crate) const F_CALL_PAREN: u32 = 1 << 12;
+pub(crate) const F_PREFIX_OP: u32 = 1 << 13;
+pub(crate) const F_IN_STREAMING: u32 = 1 << 14;
+pub(crate) const F_STMT_BOUNDARY: u32 = 1 << 15;
+pub(crate) const F_STMT_RESET: u32 = 1 << 16;
+pub(crate) const F_CLOSES_BODY: u32 = 1 << 17;
+pub(crate) const F_DIR_START: u32 = 1 << 18;
+pub(crate) const F_DIR_RESUME: u32 = 1 << 19;
+pub(crate) const F_DIR_CONTAINS: u32 = 1 << 20;
+pub(crate) const F_WRAP_OPEN: u32 = 1 << 21;
+pub(crate) const F_WRAP_CLOSE: u32 = 1 << 22;
+pub(crate) const F_IN_ROW: u32 = 1 << 23;
+pub(crate) const F_STARTS_ITEM: u32 = 1 << 24;
+pub(crate) const F_HOLDS_ITEMS: u32 = 1 << 25;
+pub(crate) const F_AFTER_ITEM: u32 = 1 << 26;
+pub(crate) const F_PORT_PACKED: u32 = 1 << 27;
+pub(crate) const F_DECL_NAME: u32 = 1 << 28;
+pub(crate) const F_ROW_LIST_OPEN: u32 = F_ANSI_PORT_PAREN | F_INSTANCE_PAREN | F_PARAM_LIST_PAREN;
