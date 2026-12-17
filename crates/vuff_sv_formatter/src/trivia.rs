@@ -13,6 +13,7 @@
 //! renders — indent and spacing live in the emitter
 //! ([`crate::tokens::trivia::emit_trivia_slice`]).
 
+use crate::align::SourcePlace;
 use std::ops::Range;
 
 use vuff_sv_ast::{DirectiveDetail, DirectiveKind, IfdefBranchKind, Parsed, PpRange};
@@ -67,6 +68,52 @@ impl TriviaSlice {
         )
     }
 
+    pub(crate) fn breaks_line(&self) -> bool {
+        self.segments.iter().any(|segment| match segment {
+            TriviaSegment::LineComment {
+                nl_before,
+                nl_after,
+                ..
+            }
+            | TriviaSegment::BlockComment {
+                nl_before,
+                nl_after,
+                ..
+            }
+            | TriviaSegment::EmptyMacroCall {
+                nl_before,
+                nl_after,
+                ..
+            }
+            | TriviaSegment::IfdefKeyword {
+                nl_before,
+                nl_after,
+                ..
+            }
+            | TriviaSegment::SkippedBody {
+                nl_before,
+                nl_after,
+                ..
+            } => *nl_before || *nl_after,
+            TriviaSegment::Blank | TriviaSegment::DirectiveLine { .. } => true,
+        }) || (self.segments.is_empty() && self.pp_newline_count > 0)
+    }
+
+    /// The last segment stands first on its line.
+    pub(crate) fn starts_line(&self) -> bool {
+        match self.segments.last() {
+            Some(
+                TriviaSegment::LineComment { nl_before, .. }
+                | TriviaSegment::BlockComment { nl_before, .. }
+                | TriviaSegment::EmptyMacroCall { nl_before, .. }
+                | TriviaSegment::IfdefKeyword { nl_before, .. }
+                | TriviaSegment::SkippedBody { nl_before, .. },
+            ) => *nl_before,
+            Some(TriviaSegment::Blank | TriviaSegment::DirectiveLine { .. }) => true,
+            None => false,
+        }
+    }
+
     pub(crate) fn ends_line(&self) -> bool {
         self.segments
             .last()
@@ -104,6 +151,7 @@ pub(crate) enum TriviaSegment {
     ///   * neither → between prev and next on same line (space + text + space)
     LineComment {
         text: String,
+        source: SourcePlace,
         nl_before: bool,
         nl_after: bool,
         chain_extra: u32,
@@ -534,6 +582,8 @@ impl GapClassifier<'_> {
             } else if trimmed.is_empty() {
                 self.blank_run += u32::from(had_newline);
             } else if let Some(segment) = classify_line(
+                self.src,
+                cursor + line.len() - trimmed.len(),
                 trimmed,
                 chain_depth_at(self.intervals, cursor + line.len() - trimmed.len()),
                 self.crossed_newline,
@@ -555,6 +605,8 @@ impl GapClassifier<'_> {
 /// `None` when the line is plain code (which means the trivia window
 /// boundaries straddled a token — caller drops the line).
 fn classify_line(
+    source: &str,
+    offset: usize,
     trimmed: &str,
     chain_extra: u32,
     nl_before: bool,
@@ -563,6 +615,7 @@ fn classify_line(
     if trimmed.starts_with("//") {
         return Some(TriviaSegment::LineComment {
             text: trimmed.to_owned(),
+            source: SourcePlace::of(source, offset),
             nl_before,
             nl_after,
             chain_extra,

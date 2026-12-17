@@ -6,7 +6,9 @@
 use crate::context::{FormatCtx, Formatter};
 use crate::format_ext::Format;
 use crate::module::{find_module_spans, ModuleDeclarationRule, ModuleSpan};
-use crate::tokens::trivia::{emit_trivia_slice, ensure_trailing_newline, SliceLayout, Tail};
+use crate::tokens::trivia::{
+    emit_trivia_slice, ensure_fresh_line, ensure_trailing_newline, SliceLayout, Tail,
+};
 use crate::verbatim::format_token_range;
 
 pub(crate) struct SourceTextRoot;
@@ -68,10 +70,13 @@ fn dispatch(ctx: &FormatCtx<'_>, f: &mut Formatter, spans: &[ModuleSpan], n: usi
         // module rule a clean fresh-line baseline before any prepend
         // (e.g. `\`default_nettype none` injection) runs.
         let module_first_offset = ctx.tokens[span.start].offset;
-        if cursor_byte < module_first_offset {
+        let gap = &ctx.trivia.slices[span.start];
+        if gap.is_inline_blank() {
+            ensure_fresh_line(f);
+        } else if cursor_byte < module_first_offset {
             emit_trivia_slice(
                 f,
-                &ctx.trivia.slices[span.start],
+                gap,
                 0,
                 SliceLayout {
                     is_leading: f.out.is_empty(),

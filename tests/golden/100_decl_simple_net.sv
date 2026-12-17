@@ -5,7 +5,7 @@ module m;
 endmodule
 // expected -----
 module m;
-  wire data;
-  reg valid;
+  wire  data;
+  reg   valid;
   logic flag;
 endmodule

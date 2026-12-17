@@ -53,7 +53,6 @@ impl SpacingToken<'_> {
 
 /// Binary operators that should always have a space on both sides.
 /// The caller rules out a unary `+` or `-` through `is_prefix_operator`.
-/// `&`, `|` and `^` keep the spacing of the input.
 fn is_binary_operator(t: &str) -> bool {
     matches!(
         t,
@@ -76,7 +75,6 @@ fn is_binary_operator(t: &str) -> bool {
             | "<<<"
             | ">>>"
             | "**"
-            | "?"
     )
 }
 

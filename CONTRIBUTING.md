@@ -40,5 +40,9 @@ serve common SystemVerilog code.
 ## Linting
 
 `vuff lint` runs the `svlint` rules through `crates/vuff_linter`, which
-translates `vuff.toml` into an `svlint` configuration. Do not document lint
-rules as available until the CLI exposes them.
+translates `vuff.toml` into an `svlint` configuration. The command line and the
+language server share `LintSettings`, so a new setting reaches both. Do not
+document lint rules as available until the CLI exposes them.
+
+`DEFAULT_RULES` holds rules that point at a probable bug. Run a candidate over the
+corpus with `vuff lint --select RULE target/corpus` before you add it.

@@ -58,7 +58,7 @@ crates/vuff_sv_formatter/src/
 | A.1.3 module ports | `ListOfPorts`, `ListOfPortDeclarations`, `NonansiPortDeclaration`, `AnsiPortDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs`, `list/port_columns.rs` | 12, 40, 41, 42, 43, 87, 88, 89, 90, 91, 170, 173, 177 |
 | A.1.4 module items | `ModuleItem`, `ModuleOrGenerateItem` | done | (pass-through tokens) | 116, 117 |
 | A.1.4 module declaration | `ModuleDeclarationAnsi`, `ModuleDeclarationNonansi` | done | `module/module_declaration.rs` | 01, 02, 03, 04, 30, 31, 32, 33, 34, 35 |
-| A.1.5 configuration source | `ConfigDeclaration` | skip-v0.1 | — | — |
+| A.1.5 configuration source | `ConfigDeclaration` | done | `indent_map.rs`, `stmt/line_starts.rs`, `stmt/reset_mask.rs` | 200, 201 |
 | A.1.6 interface declaration | `InterfaceDeclaration*` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
 | A.1.7 program declaration | `ProgramDeclaration*` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
 | A.1.8 checker declaration | `CheckerDeclaration` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
@@ -76,10 +76,10 @@ crates/vuff_sv_formatter/src/
 | A.2.1.3 type declarations | `TypeDeclaration` | done | (pass-through tokens) | 104 |
 | A.2.1.3 net-type declaration | `NetTypeDeclaration` | skip-v0.1 | — | — |
 | A.2.2 net & variable types | `NetDeclaration`, `DataDeclaration` | done | (pass-through tokens) | 100, 101, 102, 103, 104, 105 |
-| A.2.2 package import | `PackageImportDeclaration` | done | `tokens/spacing.rs` | 134 |
+| A.2.2 package import | `PackageImportDeclaration` | done | `tokens/spacing.rs`, `stmt/line_starts.rs` | 134, 202, 203 |
 | A.2.3 declaration lists | `ListOfVariableDeclAssignments`, `ListOfPortIdentifiers` | done | (pass-through tokens) | 102, 13 |
 | A.2.4 declaration assignments | `VariableDeclAssignment`, `NetDeclAssignment` | done | (pass-through tokens) | 103 |
-| A.2.5 declaration ranges | `UnpackedDimension`, `PackedDimension` | done | (pass-through tokens) | 28, 101, 112 |
+| A.2.5 declaration ranges | `UnpackedDimension`, `PackedDimension` | done | `punctuation.rs` | 28, 101, 112, 196, 197 |
 | A.2.6 function declarations | `FunctionDeclaration`, `FunctionBodyDeclaration` | done | `indent_map.rs` | 119, 122 |
 | A.2.7 task declarations | `TaskDeclaration` | done | `indent_map.rs` | 120 |
 | A.2.8 block item declarations | `BlockItemDeclaration` | done | `indent_map.rs` | 121 |
@@ -96,7 +96,7 @@ crates/vuff_sv_formatter/src/
 | A.4.1 parameter override | `NamedParameterAssignment`, `OrderedParameterAssignment` | done | `list/openers.rs` | 117 |
 | A.4.2 generate | `GenerateRegion`, `LoopGenerateConstruct`, `IfGenerateConstruct` | done | `tokens/delimiters.rs`, `indent_map.rs` | 11, 123, 124, 125, 126, 183 |
 | A.4.2 case-generate | `CaseGenerateConstruct` | done | `indent_map.rs`, `stmt/reset_mask.rs` | 140 |
-| A.5 UDP | `UdpDeclaration` | skip-v0.1 | — | — |
+| A.5 UDP | `UdpDeclaration` | done | `indent_map.rs`, `stmt/line_starts.rs`, `stmt/reset_mask.rs` | 200, 201 |
 
 ## Annex A.6 — Behavioral statements
 
@@ -114,9 +114,9 @@ crates/vuff_sv_formatter/src/
 | A.6.8 patterns | `PatternAny`, `PatternIdentifier`, `PatternConcat` | skip-v0.1 | — | — |
 | A.6.8 looping | `LoopStatement`, `ForInitialization`, `ForStep` | done | `indent_map.rs` | 52 |
 | A.6.9 subroutine calls | `SubroutineCallStatement`, `SystemTfCall`, `TfCall` | done | (pass-through tokens) | 106, 107, 109 |
-| A.6.10 assertion stmts | `ConcurrentAssertionItem`, `ImmediateAssertionStatement` | skip-v0.1 | — | — |
+| A.6.10 assertion stmts | `ConcurrentAssertionItem`, `ImmediateAssertionStatement` | done | `punctuation.rs`, `stmt/line_starts.rs` | 198, 199 |
 | A.6.11 clocking | `ClockingDeclaration` | done | `indent_map.rs`, `stmt/boundaries.rs`, `stmt/reset_mask.rs` | 181, 182 |
-| A.6.12 randsequence | `RandsequenceStatement` | skip-v0.1 | — | — |
+| A.6.12 randsequence | `RandsequenceStatement` | done | `indent_map.rs`, `stmt/line_starts.rs`, `stmt/reset_mask.rs` | 200, 201 |
 
 ## Annex A.7 — Specify section
 
@@ -131,13 +131,13 @@ crates/vuff_sv_formatter/src/
 | A.8.1 concatenation | `Concatenation`, `MultipleConcatenation` | done | (pass-through tokens) | 110 |
 | A.8.1 streaming concatenation | `StreamingConcatenation` | done | `expr/streaming.rs` | 142 |
 | A.8.2 subroutine calls | `SystemTfCall`, `TfCall`, `MethodCall` | done | (pass-through tokens) | 106, 107, 108, 109 |
-| A.8.3 expressions | `Expression`, `BinaryExpression`, `UnaryExpression`, `IncOrDecExpression` | done | `tokens/spacing.rs`, `expr/prefix_operator.rs` | 01, 07, 137, 138, 139, 165 |
-| A.8.3 conditional expression | `ConditionalExpression` | done | `expr/conditional.rs` | 26, 27, 28, 48, 49, 50 |
+| A.8.3 expressions | `Expression`, `BinaryExpression`, `UnaryExpression`, `IncOrDecExpression` | done | `punctuation.rs`, `expr/prefix_operator.rs` | 01, 07, 137, 138, 139, 165, 196, 197 |
+| A.8.3 conditional expression | `ConditionalExpression` | done | `punctuation.rs` | 26, 27, 28, 48, 49, 50, 196, 197 |
 | A.8.3 inside expression | `InsideExpression` | done | (pass-through tokens) | 113 |
 | A.8.4 primaries | `Primary`, `PrimaryLiteral` | done | (pass-through tokens) | 111 |
 | A.8.4 empty queue | `EmptyQueue` | done | (pass-through tokens) | 141 |
 | A.8.5 expression left-side | `VariableLvalue`, `NetLvalue` | done | (pass-through tokens) | 110 |
-| A.8.6 operators | `UnaryOperator`, `BinaryOperator`, `IncOrDecOperator` | done | `tokens/spacing.rs`, `expr/prefix_operator.rs` | 01, 137, 138, 139, 165, 176 |
+| A.8.6 operators | `UnaryOperator`, `BinaryOperator`, `IncOrDecOperator` | done | `punctuation.rs`, `expr/prefix_operator.rs` | 01, 137, 138, 139, 165, 176, 196, 197 |
 | A.8.7 numbers | `IntegralNumber`, `RealNumber`, `DecimalNumber` | done | `expr/prefix_operator.rs` | 01, 178 |
 | A.8.8 strings | `StringLiteral` | done | (pass-through tokens) | — |
 
@@ -170,7 +170,7 @@ crates/vuff_sv_formatter/src/
 | Auto-wrap on line-width overflow | skip-v0.1 | by design — formatter never wraps unless user inserts a newline; long lines are the user's responsibility | — |
 | Statement continuation indent | done | `stmt/boundaries.rs`, `indent_map.rs` | all |
 | Implicit-begin body indent (if/for/while/always without begin) | done | `indent_map.rs` | 51, 52, 54 |
-| Ternary multi-line layout | done | `expr/conditional.rs` | 26, 27, 49, 50 |
+| Ternary multi-line layout | done | `verbatim.rs` (`ChainAnchor`) | 26, 27, 49, 50 |
 | Multi-line attribute layout | done | `attribute/spans.rs` | 22, 25, 39 |
 | Comment attachment (leading / trailing / dangling) | done | `tokens/trivia.rs`, `verbatim.rs` | 14, 15, 163, 167 |
 | Conditional directives indent as blocks | done | `trivia.rs`, `context.rs` | 92, 93, 94, 95, 152, 157, 158, 159, 168, 184 |
@@ -180,12 +180,15 @@ crates/vuff_sv_formatter/src/
 | Macros the file does not define | done | `vuff_sv_ast/src/opaque_macro.rs`, `expr/macro_calls.rs` | 180, 188 |
 | Code between `` `*_begin `` and `` `*_end `` calls is indented | done | `indent_map.rs` | 185, 189 |
 | Line ending follows the first line | done | `lib.rs` | — |
+| One item or statement for each line | done | `stmt/line_starts.rs`, `list/line_breaks.rs` | 192, 193 |
+| A body on the line of its header stays there | done | `indent_map.rs` | 194, 195 |
+| Space around operators, colons, ranges and parentheses | done | `punctuation.rs` | 196, 197, 198, 199 |
+| Columns that the author aligned stay aligned | done | `align.rs`, `verbatim.rs` | 204, 205, 206 |
+| `// vuff: off` regions stay as written | done | `unformatted.rs` | 207, 208 |
 
 ## Out of scope for v0.1 (explicit)
 
-- SVA statements: `assert property`, `cover property`
-- UDPs
-- `config` / library source
+- Library source
 - Macro expansion inside expressions
 - Format-string awareness for `$display` / `$sformatf`
 

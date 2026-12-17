@@ -7,11 +7,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+libloading = "0.8"
 sv-parser.workspace = true
 svlint.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 vuff_config.workspace = true
+vuff_sv_ast.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

@@ -3,6 +3,7 @@
 //! spacing, indentation and line breaks, and [`verbatim`] applies them
 //! in one pass. [`preservation`] rejects output that changes more.
 
+mod align;
 mod attribute;
 mod context;
 mod expr;
@@ -13,10 +14,12 @@ mod indent_map;
 mod list;
 mod module;
 mod preservation;
+mod punctuation;
 mod source_text;
 mod stmt;
 mod tokens;
 mod trivia;
+mod unformatted;
 mod verbatim;
 
 use std::path::PathBuf;
@@ -32,6 +35,7 @@ use crate::format_ext::Format;
 use crate::preservation::assert_preserved;
 pub use crate::preservation::PreservationError;
 use crate::source_text::SourceTextRoot;
+use crate::unformatted::restore_regions;
 
 pub const BYTE_ORDER_MARK: char = '\u{feff}';
 
@@ -77,10 +81,12 @@ fn format_lf_source(src: &str, opts: &FormatOptions) -> Result<String, FormatErr
     let ctx = FormatCtx::new(opts, &parsed, &toks, &extents, &trivia_map, &masks);
     let mut f = Formatter::new(opts, toks.len() * 2 + 4);
     SourceTextRoot.fmt(&ctx, &mut f);
+    f.align_columns();
 
     let print_options = print_options_from(opts);
-    assert_preserved(src, &print(&f.without_insertions(), &print_options))?;
-    Ok(print(&f.out, &print_options))
+    let source_only = print(&f.without_insertions(), &print_options);
+    assert_preserved(src, &restore_regions(src, source_only))?;
+    Ok(restore_regions(src, print(&f.out, &print_options)))
 }
 
 #[cfg(test)]
@@ -173,7 +179,7 @@ mod tests {
     fn byte_order_mark_is_kept() {
         assert_eq!(
             fmt("\u{feff}module m;endmodule"),
-            "\u{feff}module m;endmodule\n"
+            "\u{feff}module m; endmodule\n"
         );
     }
 

@@ -17,13 +17,15 @@ use vuff_sv_ast::{
 };
 
 use crate::expr::call_site;
-use crate::extent::TokenExtent;
+use crate::extent::{first_offset, TokenExtent};
 use crate::tokens::delimiters::is_closer;
+use crate::trivia::TriviaMap;
 
 #[derive(Debug, Default)]
 pub(crate) struct DirectiveLines {
     pub(crate) starts: Vec<bool>,
     pub(crate) resumes: Vec<bool>,
+    pub(crate) contains: Vec<bool>,
 }
 
 pub(crate) fn place_directive_lines(
@@ -35,6 +37,7 @@ pub(crate) fn place_directive_lines(
     let mut lines = DirectiveLines {
         starts: vec![false; tokens.len()],
         resumes: vec![false; tokens.len()],
+        contains: vec![false; tokens.len()],
     };
     let mut directives: Vec<Range<usize>> = parsed
         .tree
@@ -62,6 +65,7 @@ pub(crate) fn place_directive_lines(
         if next < tokens.len() {
             lines.resumes[next] = true;
         }
+        lines.contains[range.clone()].fill(true);
         cst_depth[range].fill(depth);
     }
     lines
@@ -162,7 +166,16 @@ struct Frame {
     kind: Option<ParentKind>,
 }
 
-pub(crate) fn cst_depth_map(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<u32> {
+pub(crate) fn cst_depth_map(
+    tree: &SyntaxTree,
+    tokens: &[Token<'_>],
+    trivia: &TriviaMap,
+) -> Vec<u32> {
+    let starts_line = |node: RefNode<'_>| {
+        first_offset(node)
+            .and_then(|offset| tokens.binary_search_by_key(&offset, |t| t.offset).ok())
+            .is_some_and(|first| trivia.slices[first].breaks_line())
+    };
     let mut depths = vec![0u32; tokens.len()];
     let mut depth: u32 = 0;
     let mut stack: Vec<Frame> = Vec::new();
@@ -208,7 +221,8 @@ pub(crate) fn cst_depth_map(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<u32>
                     (&node, else_if),
                     (RefNode::GenerateItem(item), Some(else_if)) if std::ptr::eq(*item, else_if)
                 );
-                let bump = if continues_else {
+                let follows_header = is_body_slot(&node, parent) && !starts_line(node.clone());
+                let bump = if continues_else || follows_header {
                     0
                 } else {
                     decide_bump(&node, parent, outer_fn_task, in_package)
@@ -227,6 +241,24 @@ pub(crate) fn cst_depth_map(tree: &SyntaxTree, tokens: &[Token<'_>]) -> Vec<u32>
         }
     }
     depths
+}
+
+/// The body of a construct without `begin`.
+fn is_body_slot(node: &RefNode<'_>, parent: Option<ParentKind>) -> bool {
+    match node {
+        RefNode::Statement(_) | RefNode::StatementOrNull(_) => matches!(
+            parent,
+            Some(
+                ParentKind::AlwaysLike
+                    | ParentKind::ConditionalStatement
+                    | ParentKind::LoopStatement
+                    | ParentKind::ProceduralTimingCtl
+                    | ParentKind::CaseItem
+            )
+        ),
+        RefNode::GenerateItem(_) => parent == Some(ParentKind::GenerateBody),
+        _ => false,
+    }
 }
 
 fn else_if_item(construct: &IfGenerateConstruct) -> Option<&GenerateItem> {
@@ -286,9 +318,11 @@ enum ParentKind {
     SeqOrParBlock,                    // begin...end / fork...join
     CaseItem,                         // case arm
     FunctionTaskBody(SubroutineBody), // function...endfunction / task...endtask body
+    GenerateBody,                     // if / for / case generate arm
     PackageDecl,                      // package...endpackage — distinguishes a real
     // package body from a top-level Description::PackageItem
     // (a stray declaration at file scope).
+    DesignHeader,  // module / interface / program … ;
     AssertionDecl, // property...endproperty / sequence...endsequence
     // Other node kinds we don't care about, but they still shadow further
     // ancestors in the immediate-parent search so transitive structural
@@ -316,14 +350,22 @@ fn kind_of(node: &RefNode<'_>) -> ParentKind {
         RefNode::TaskBodyDeclarationWithoutPort(body) => SubroutineBody::of(&body.nodes.4),
         RefNode::TaskBodyDeclarationWithPort(body) => SubroutineBody::of(&body.nodes.5),
         RefNode::ClassConstructorDeclaration(body) => SubroutineBody::of(&body.nodes.7),
+        RefNode::GenerateBlock(_) => ParentKind::GenerateBody,
         RefNode::PackageDeclaration(_) => ParentKind::PackageDecl,
+        RefNode::ModuleAnsiHeader(_)
+        | RefNode::ModuleNonansiHeader(_)
+        | RefNode::InterfaceAnsiHeader(_)
+        | RefNode::InterfaceNonansiHeader(_)
+        | RefNode::ProgramAnsiHeader(_)
+        | RefNode::ProgramNonansiHeader(_) => ParentKind::DesignHeader,
         RefNode::PropertyDeclaration(_) | RefNode::SequenceDeclaration(_) => {
             ParentKind::AssertionDecl
         }
         RefNode::CaseItemNondefault(_)
         | RefNode::CaseItemDefault(_)
         | RefNode::CasePatternItemNondefault(_)
-        | RefNode::CaseInsideItemNondefault(_) => ParentKind::CaseItem,
+        | RefNode::CaseInsideItemNondefault(_)
+        | RefNode::RandcaseItem(_) => ParentKind::CaseItem,
         _ => ParentKind::Other,
     }
 }
@@ -353,7 +395,15 @@ fn decide_bump(
         | RefNode::InterfaceClassItem(_)
         | RefNode::CoverageSpecOrOption(_)
         | RefNode::ClockingItem(_)
-        | RefNode::SpecifyItem(_) => 1,
+        | RefNode::SpecifyItem(_)
+        | RefNode::RandcaseItem(_)
+        | RefNode::Production(_)
+        | RefNode::UdpPortDeclaration(_)
+        | RefNode::UdpBody(_)
+        | RefNode::CombinationalEntry(_)
+        | RefNode::SequentialEntry(_)
+        | RefNode::DesignStatement(_)
+        | RefNode::ConfigRuleStatement(_) => 1,
         RefNode::AssertionVariableDeclaration(_)
         | RefNode::PropertySpec(_)
         | RefNode::SequenceExpr(_)
@@ -361,6 +411,8 @@ fn decide_bump(
         {
             1
         }
+        RefNode::AttributeInstance(_) if parent == Some(ParentKind::PackageDecl) => 1,
+        RefNode::PackageImportDeclaration(_) if parent == Some(ParentKind::DesignHeader) => 1,
         // Package body items only bump when we're actually inside a
         // `package … endpackage`. At top level, sv-parser also wraps
         // stray declarations as `Description::PackageItem`, but those

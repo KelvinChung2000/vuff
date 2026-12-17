@@ -2,7 +2,7 @@
 
 # vuff
 
-`vuff` is a SystemVerilog formatter and future linter inspired by
+`vuff` is a SystemVerilog formatter, linter and language server inspired by
 Ruff, Black, and the low-configuration style of tools that can be dropped into
 a project without a long formatting debate.
 
@@ -26,12 +26,11 @@ directive and attribute placement sane.
 
 ## Status
 
-`vuff` is pre-1.0. The formatter exists. Linting is wired through
-the `svlint` crate behind the `vuff lint` frontend, and the language server is
-vendored from `svls` so `vuff` can remain the public interface while still
-reading `vuff.toml`.
-
-The public tool and Rust workspace now use the `vuff` name throughout.
+`vuff` is pre-1.0, so the output of `vuff format` can change between minor
+releases. `vuff lint` runs the syntax rules of
+[`svlint`](https://github.com/dalance/svlint). It does not elaborate the design,
+so it cannot find width mismatches, undriven signals or inferred latches. Use
+Verilator or a synthesis tool for those.
 
 ## Install
 
@@ -123,13 +122,16 @@ Format stdin:
 vuff format --stdin-filename rtl/example.sv < rtl/example.sv
 ```
 
-Lint files:
+Lint files, or lint them and apply the fixes that cannot change what the code
+means:
 
 ```sh
 vuff lint rtl/
+vuff lint --fix rtl/
 ```
 
-`vuff lint` looks for an `` `include `` file in the directory of the linted file.
+See [Linting](#linting) for the rules, the output formats and the include
+directories.
 
 Show resolved configuration:
 
@@ -148,12 +150,105 @@ A file that cannot be formatted is reported and left unchanged. The other
 files are still processed, and the exit code is 2.
 
 Directory inputs are walked recursively. Files with these extensions are
-formatted: `.sv`, `.svh`, `.v`, and `.vh`.
+formatted: `.sv`, `.svh`, `.v`, and `.vh`. `vuff` processes files in parallel and
+prints the results in path order.
+
+## Formatting
+
+`vuff format` puts each declaration and statement on its own line and sets the
+indent and the space between tokens. It does not break a long line. A newline
+inside `(...)`, `{...}` or `[...]` tells it to put the content of that group on
+lines of its own.
+
+Port lists are aligned in columns. Declarations, assignments, connections and
+trailing comments keep their columns when at least two neighbouring lines were
+aligned by hand, and are not aligned otherwise.
+
+Turn formatting off for a region with a comment. A region without an `on` comment
+runs to the end of the file. The Verible form `// verilog_format: off` works too:
+
+```systemverilog
+// vuff: off
+localparam logic [3:0] Lut [4] = '{ 4'h1,   4'h2,
+                                    4'h4,   4'h8 };
+// vuff: on
+```
+
+## Linting
+
+Without a rule in `vuff.toml`, `vuff lint` runs a short set of rules that point at
+probable bugs, such as a blocking assignment in `always_ff`. `vuff config show`
+lists the active rules. The
+[`svlint` manual](https://github.com/dalance/svlint/blob/master/MANUAL.md)
+describes every rule.
+
+Choose rules in `vuff.toml`. A file that turns a rule on lists the whole set. A
+file that only turns rules off removes them from the default set:
+
+```toml
+[syntaxrules]
+enum_with_type = false
+```
+
+On the command line, `--select` replaces the set and `--ignore` removes rules from
+it. An unknown rule name is an error:
+
+```sh
+vuff lint --select case_default,enum_with_type rtl/
+vuff lint --ignore enum_with_type rtl/
+```
+
+The `style_*` rules of `svlint` check a layout that differs from the output of
+`vuff format`, so do not use both.
+
+`vuff lint` expands `` `include `` files and macros. It searches the directory of
+the linted file, then `include_paths`:
+
+```toml
+[verilog]
+include_paths = ["include", "vendor/common_cells/include"]
+defines = ["SYNTHESIS", "WIDTH=8"]
+```
+
+Relative paths start at the directory of `vuff.toml`. `-I DIR` and `-D NAME=text`
+add to these lists.
+
+Waive a rule for a part of a file with a pair of block comments. The rules under
+`[textrules]` cannot be waived:
+
+```systemverilog
+/* svlint off enum_with_type */
+typedef enum { A, B } state_e;
+/* svlint on enum_with_type */
+```
+
+Findings go to stdout and the exit code is 1. `--output-format json` and
+`--output-format sarif` print them for other tools, such as GitHub code scanning.
+Failures such as a missing include file go to stderr and the exit code is 2.
+
+## Editor
+
+`vuff server` is a language server over stdio. It publishes findings while you
+type, formats a file or a selection, and offers fixes and waivers as code actions.
+It reads the same `vuff.toml` as the command line. An edited `vuff.toml` applies at
+once in an editor that watches files, and at the next change or save in others. In
+Neovim 0.11 or later:
+
+```lua
+vim.lsp.config("vuff", {
+  cmd = { "vuff", "server" },
+  filetypes = { "systemverilog", "verilog" },
+  root_markers = { "vuff.toml", ".git" },
+})
+vim.lsp.enable("vuff")
+```
+
+Set `linter = false` under `[option]` to turn the findings off in the editor.
 
 ## Configuration
 
-`vuff` reads a `vuff.toml` file so formatting and future linting can share one
-project config. Resolution order is:
+`vuff` reads a `vuff.toml` file so formatting and linting share one project
+config. Resolution order is:
 
 1. `--config path/to/vuff.toml`
 2. `VUFF_CONFIG`
@@ -172,12 +267,20 @@ exclude = ["^vendor/"]
 [format]
 begin_style = "k_and_r"
 wrap_default_nettype = false
+
+[verilog]
+include_paths = ["include"]
+defines = ["SYNTHESIS"]
+
+[syntaxrules]
+enum_with_type = false
 ```
 
 Settings that must agree between linting and formatting live under
-`[option]`. Formatter-only behavior lives under `[format]`. An unknown
-`[format]` key is an error. `[option]` also accepts the `svlint` options and
-rejects any other key.
+`[option]`, which also accepts the `svlint` options. Formatter-only behavior
+lives under `[format]`. Macros, include directories and `svlint` plugins for
+linting live under `[verilog]`. Rules live under `[syntaxrules]` and
+`[textrules]`. An unknown section, key or rule is an error.
 
 `exclude` is a list of regular expressions. `vuff format` and `vuff lint`
 skip every file whose path matches one. The path is the one given on the
@@ -185,8 +288,7 @@ command line, with `/` separators and without a leading `./`.
 
 ## Limitations
 
-`vuff format` does not read `` `include `` files. `vuff lint` reports an error for
-a file that includes one it cannot find. A macro without a known definition is
+`vuff format` does not read `` `include `` files. A macro without a known definition is
 parsed by its position in the code and printed as written. If that position is
 not valid SystemVerilog, `vuff format` reports the line, names the undefined
 macros and leaves the file unchanged.
@@ -223,7 +325,7 @@ Three hook ids are exposed:
 |---|---|---|
 | `vuff-format` | Runs `vuff format --inplace` and rewrites files in place. pre-commit then fails the commit if anything changed, prompting a re-stage. | Local commits — autofix style. |
 | `vuff-format-check` | Runs `vuff format --check`. Reports would-reformat files and fails without writing. | CI / `pre-commit run --all-files` in pipelines that should never mutate the tree. |
-| `vuff-lint` | Runs `vuff lint`. | Optional; pair with a `vuff.toml` that enables the lint rules you want. |
+| `vuff-lint` | Runs `vuff lint`. | Optional. Uses the default rules unless `vuff.toml` chooses others. |
 
 All three hooks match `*.sv`, `*.svh`, `*.v`, `*.vh`. A project-local
 `vuff.toml` is picked up via the normal upward-walk (see [Configuration](#configuration)),

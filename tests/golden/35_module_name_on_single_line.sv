@@ -1,3 +1,5 @@
 module m; wire a; endmodule
 // expected -----
-module m; wire a; endmodule
+module m;
+  wire a;
+endmodule

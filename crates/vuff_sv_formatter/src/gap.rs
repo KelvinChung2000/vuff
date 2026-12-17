@@ -4,6 +4,7 @@
 use std::ops::RangeInclusive;
 
 use crate::context::FormatCtx;
+use crate::punctuation::Role;
 use crate::tokens::spacing::{
     force_space_between, is_escaped_identifier, no_space_between, SpacingToken,
 };
@@ -15,6 +16,14 @@ pub(crate) enum Gap {
 }
 
 impl Gap {
+    pub(crate) const fn spaced(is_spaced: bool) -> Self {
+        if is_spaced {
+            Self::Space
+        } else {
+            Self::None
+        }
+    }
+
     const fn width(self) -> usize {
         match self {
             Self::None => 0,
@@ -62,6 +71,7 @@ impl<'a> FormatCtx<'a> {
         let beside_stream_direction = masks.in_streaming[current]
             && (is_stream_direction(self.tokens[current].text) || is_stream_direction(before.text));
         let is_tight = beside_stream_direction
+            || masks.punctuation.roles[current] == Role::ScopePound
             || masks.call_paren[current]
             || masks.select_bracket[current]
             || masks.parameter_list_paren[current]
@@ -74,14 +84,23 @@ impl<'a> FormatCtx<'a> {
             || masks.port_paren[current]
             || masks.instance_paren[current]
             || masks.control_paren[current]
-            || masks.is_ternary_colon[current]
-            || follows(&masks.is_ternary_colon);
+            || masks.punctuation.roles[current] == Role::ConditionalOperator
+            || (!previous_is_macro
+                && masks.punctuation.roles[previous] == Role::ConditionalOperator);
 
-        if is_escaped_identifier(before.text) {
+        let in_directive =
+            masks.directive_lines.contains[previous] && masks.directive_lines.contains[current];
+        if in_directive {
+            Gap::spaced(!self.touches(previous, current))
+        } else if is_escaped_identifier(before.text) {
             Gap::Space
         } else if is_tight {
             Gap::None
-        } else if is_spaced || force_space_between(before, after) {
+        } else if is_spaced {
+            Gap::Space
+        } else if let Some(gap) = self.punctuation_gap(previous, current) {
+            gap
+        } else if force_space_between(before, after) {
             Gap::Space
         } else if no_space_between(before, after) || self.touches(previous, current) {
             Gap::None
@@ -93,7 +112,8 @@ impl<'a> FormatCtx<'a> {
     fn spacing_token(&self, i: usize) -> SpacingToken<'a> {
         SpacingToken {
             text: self.text(i),
-            is_prefix_operator: self.masks.prefix_operator[i],
+            is_prefix_operator: self.masks.prefix_operator[i]
+                || self.masks.punctuation.roles[i] == Role::RepetitionOperator,
         }
     }
 
