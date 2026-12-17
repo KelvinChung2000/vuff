@@ -6,8 +6,6 @@ members = [
     "crates/vuff_sv_ast",
     "crates/vuff_sv_formatter",
     "crates/vuff_config",
-    "crates/vuff_diagnostics",
-    "crates/vuff_workspace",
     "crates/vuff_linter",
     "crates/vuff_server",
 ]

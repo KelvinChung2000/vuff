@@ -52,15 +52,13 @@ Toolchain is pinned in `rust-toolchain.toml` (stable, rustc ≥ 1.80, with `rust
 
 ## Workspace layout
 
-Cargo workspace with one binary and eight library crates under `crates/`:
+Cargo workspace with one binary and six library crates under `crates/`:
 
 - `vuff` — the CLI binary (`src/main.rs`). Owns argument parsing, file walking (via `ignore`), diff printing, and dispatch into the format / lint / server / config-show subcommands. Recognized SV extensions: `.sv`, `.svh`, `.v`, `.vh`. Exit codes are `0` ok, `1` would-change (for `--check`/`--diff`), `2` error.
 - `vuff_sv_ast` — wraps `sv-parser`. Provides `parse`, the canonical token stream, and `assert_roundtrip` (input bytes must reproduce from the CST before formatting begins).
 - `vuff_formatter` — generic IR + pretty-printer (`print`) used by language-specific formatters. Not SystemVerilog-aware.
 - `vuff_sv_formatter` — the SystemVerilog formatter. CST-driven token re-emitter: tokens are preserved verbatim and inter-token trivia is normalized; spacing/indent decisions come from precomputed CST masks that `verbatim.rs` applies in one pass. A new rule adds a mask; it does not add a second emitter.
 - `vuff_config` — `vuff.toml` schema, defaults, and `load_config` resolution.
-- `vuff_diagnostics` — shared error types.
-- `vuff_workspace` — file discovery / config-walk helpers shared by CLI, linter, server.
 - `vuff_linter` — svlint-backed linter (currently surfaced through `vuff lint`; full lint roadmap is in `CONTRIBUTING.md`).
 - `vuff_server` — `tower-lsp` language server, vendored from `svls`. Retains its upstream MIT license at `crates/vuff_server/SVLS_LICENSE`; the rest of the workspace is Apache-2.0.
 

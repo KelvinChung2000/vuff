@@ -1763,10 +1763,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vuff_diagnostics"
-version = "0.0.1"
-
-[[package]]
 name = "vuff_formatter"
 version = "0.0.1"
 
@@ -1818,10 +1814,6 @@ dependencies = [
  "vuff_formatter",
  "vuff_sv_ast",
 ]
-
-[[package]]
-name = "vuff_workspace"
-version = "0.0.1"
 
 [[package]]
 name = "walkdir"
