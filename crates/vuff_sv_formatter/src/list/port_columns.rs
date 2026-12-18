@@ -6,7 +6,7 @@ use vuff_sv_ast::{RefNode, Token};
 
 use crate::analyze::{Analysis, Leave, Rule, Walk};
 use crate::flags::F_PORT_PACKED;
-use crate::gap::{gap_between, is_closer, is_opener, token_text, Gap};
+use crate::gap::{gap_between, token_text, Gap};
 use crate::trivia::{first_offset, PrepData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,24 +100,15 @@ impl PortColumns {
             if rows.is_empty() {
                 continue;
             }
-            let (mut dir_w, mut ty_w, mut hi_w, mut lo_w, mut pk_w) = (0, 0, 0, 0, 0);
+            let (mut dir_w, mut ty_w, mut pk_w) = (0, 0, 0);
             for &(col, first, last) in rows.iter().flatten() {
                 let w = inline_width(tokens, prep, a, first, last);
                 match col {
                     PortColumn::Direction => dir_w = dir_w.max(w),
                     PortColumn::Type => ty_w = ty_w.max(w),
-                    PortColumn::Packed => match packed_colon(tokens, prep, first, last) {
-                        Some(c) => {
-                            hi_w = hi_w.max(inline_width(tokens, prep, a, first + 1, c - 1));
-                            lo_w = lo_w.max(inline_width(tokens, prep, a, c + 1, last - 1));
-                        }
-                        None => pk_w = pk_w.max(w),
-                    },
+                    PortColumn::Packed => pk_w = pk_w.max(w),
                     PortColumn::Name => {}
                 }
-            }
-            if hi_w > 0 {
-                pk_w = pk_w.max(3 + hi_w + lo_w);
             }
             let cols = [
                 (PortColumn::Direction, dir_w),
@@ -133,18 +124,7 @@ impl PortColumns {
                         .map(|&(_, w)| w + 1)
                         .sum();
                     gaps[first] = Some(start - filled);
-                    let mut w = inline_width(tokens, prep, a, first, last);
-                    if col == PortColumn::Packed {
-                        if let Some(c) = packed_colon(tokens, prep, first, last) {
-                            gaps[first + 1] =
-                                Some(hi_w - inline_width(tokens, prep, a, first + 1, c - 1));
-                            gaps[c] = Some(0);
-                            gaps[c + 1] = Some(0);
-                            gaps[last] = Some(0);
-                            w = 3 + hi_w + inline_width(tokens, prep, a, c + 1, last - 1);
-                        }
-                    }
-                    filled = start + w;
+                    filled = start + inline_width(tokens, prep, a, first, last);
                 }
             }
         }
@@ -191,30 +171,4 @@ fn aligned_cells(
         }
     }
     (cells.last()?.0 == PortColumn::Name).then_some(cells)
-}
-
-fn packed_colon(
-    tokens: &[Token<'_>],
-    prep: &PrepData<'_>,
-    first: usize,
-    last: usize,
-) -> Option<usize> {
-    let is_plain = |i: usize| !prep.macro_calls.run_at_start.contains_key(&i);
-    if !is_plain(first) || tokens[first].text != "[" || !is_plain(last) || tokens[last].text != "]"
-    {
-        return None;
-    }
-    let (mut depth, mut colon) = (0, None);
-    for i in (first..=last).filter(|&i| !prep.macro_calls.skip_tok.contains(&i) && is_plain(i)) {
-        if depth == 0 && i != first {
-            return None;
-        }
-        match tokens[i].text {
-            t if is_opener(t) => depth += 1,
-            t if is_closer(t) => depth -= 1,
-            ":" if depth == 1 && colon.is_none() => colon = Some(i),
-            _ => {}
-        }
-    }
-    colon
 }
