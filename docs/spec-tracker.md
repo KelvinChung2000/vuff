@@ -62,7 +62,7 @@ To add a rule: implement `Rule` in its own file, add it to `rules!` in
 | A.1.1 library text | `LibraryText` | skip-v0.1 | — | — |
 | A.1.2 source text | `SourceText`, `Description` | done | `emit.rs` | 01, 02, 30, 31, 32, 34, 35 |
 | A.1.3 module parameters | `ParameterPortList`, `ParameterDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs` | 13, 42, 130, 131, 132, 171 |
-| A.1.3 module ports | `ListOfPorts`, `ListOfPortDeclarations`, `NonansiPortDeclaration`, `AnsiPortDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs`, `list/port_columns.rs` | 12, 40, 41, 42, 43, 87, 88, 89, 90, 91, 170, 173, 177 |
+| A.1.3 module ports | `ListOfPorts`, `ListOfPortDeclarations`, `NonansiPortDeclaration`, `AnsiPortDeclaration` | done | `list/openers.rs`, `list/line_breaks.rs`, `list/port_columns.rs` | 12, 40, 41, 42, 43, 87, 88, 89, 90, 91, 170, 173, 177, 209 |
 | A.1.4 module items | `ModuleItem`, `ModuleOrGenerateItem` | done | (pass-through tokens) | 116, 117 |
 | A.1.4 module declaration | `ModuleDeclarationAnsi`, `ModuleDeclarationNonansi` | done | `module_spans.rs`, `emit.rs` | 01, 02, 03, 04, 30, 31, 32, 33, 34, 35 |
 | A.1.5 configuration source | `ConfigDeclaration` | done | `indent_map.rs`, `stmt/line_starts.rs`, `stmt/reset_mask.rs` | 200, 201 |
@@ -169,11 +169,11 @@ To add a rule: implement `Rule` in its own file, add it to `rules!` in
 | `begin_style = k_and_r` | done | `emit.rs` | 08, 44, 45, 46 |
 | `begin_style = allman` | done | `emit.rs` | 09, 47 |
 | Block label `: name` suppresses continuation indent | done | `emit.rs` (`label_pending`) | 44, 45, 47 |
-| Port list one-per-line layout (newline-triggered) | done | `list/line_breaks.rs`, `list/port_columns.rs` | 13, 130, 131, 132, 170, 171, 173, 175, 177 |
+| Port list one-per-line layout (newline-triggered) | done | `list/line_breaks.rs`, `list/port_columns.rs` | 13, 130, 131, 132, 170, 171, 173, 175, 177, 209 |
 | Space before port-list `(` | done | `list/openers.rs`, `gap.rs` | 12, 40, 41, 42 |
 | Newline-triggered wrap — instantiation port lists | done | `list/wrap_mask.rs`, `list/line_breaks.rs` | 143, 144, 145, 146, 147, 166, 172 |
 | Newline-triggered wrap — generic delimited groups (`(…)`/`{…}`/`[…]`) | done | `list/wrap_mask.rs`, `emit.rs` | 148, 149, 150, 151, 169 |
-| An opener or instance name that starts a line sits at statement indent | done | `emit.rs`, `stmt/boundaries.rs` | 186, 191 |
+| An opener or instance name that starts a line sits at statement indent | done | `emit.rs`, `stmt/boundaries.rs` | 186, 191, 209 |
 | Auto-wrap on line-width overflow | skip-v0.1 | by design — formatter never wraps unless user inserts a newline; long lines are the user's responsibility | — |
 | Statement continuation indent | done | `stmt/boundaries.rs`, `indent_map.rs` | all |
 | Implicit-begin body indent (if/for/while/always without begin) | done | `indent_map.rs` | 51, 52, 54 |
