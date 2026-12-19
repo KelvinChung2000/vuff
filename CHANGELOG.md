@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.2.0](https://github.com/KelvinChung2000/vuff/compare/v0.1.0...v0.2.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* most files are formatted differently than in 0.1.0.
+
+### Features
+
+* lay out every statement, lint with useful defaults and format in the editor ([#5](https://github.com/KelvinChung2000/vuff/issues/5)) ([2a72330](https://github.com/KelvinChung2000/vuff/commit/2a72330b4adca4e0a503b6235cd43b67c0a78f81))
+
+
+### Bug Fixes
+
+* **formatter:** pad ANSI port columns after a packed dimension, never inside it ([#8](https://github.com/KelvinChung2000/vuff/issues/8)) ([9a8ae00](https://github.com/KelvinChung2000/vuff/commit/9a8ae00816df13cac05890977de2a8c3e483394d))
+
+
+### Performance Improvements
+
+* analyse each file in one CST walk and remove duplicate code ([#6](https://github.com/KelvinChung2000/vuff/issues/6)) ([61be51f](https://github.com/KelvinChung2000/vuff/commit/61be51fcf701ab6681d823f0d903e6f80359b81b))
+
 ## [0.1.0](https://github.com/KelvinChung2000/vuff/compare/v0.0.1...v0.1.0) (2026-12-17)
 
 
